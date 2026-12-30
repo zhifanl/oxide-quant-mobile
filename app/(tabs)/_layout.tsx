@@ -9,32 +9,37 @@ import {
 } from "../../src/components/Icons";
 import { TopHeader } from "../../src/components/TopHeader";
 import { useApp } from "../../src/store/AppContext";
+import { hapticSelect } from "../../src/utils/haptics";
 
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
   const { palette, t } = useApp();
 
+  // Respect edge-to-edge bottom navigation insets on both iOS and Android
+  const bottomPad = Math.max(insets.bottom, Platform.OS === "ios" ? 12 : 8);
+
   return (
-    <View style={[styles.wrap, { backgroundColor: palette.bgCanvas }]}>
+    <View style={[styles.shell, { backgroundColor: palette.bgCanvas }]}>
       <TopHeader />
       <Tabs
+        screenListeners={{
+          tabPress: () => hapticSelect(),
+        }}
         screenOptions={{
           headerShown: false,
-          sceneStyle: { backgroundColor: palette.bgCanvas },
           tabBarActiveTintColor: palette.accent,
           tabBarInactiveTintColor: palette.textMuted,
           tabBarStyle: {
             backgroundColor: palette.tabBarBg,
             borderTopColor: palette.tabBarBorder,
             borderTopWidth: StyleSheet.hairlineWidth,
-            height: 58 + (Platform.OS === "ios" ? Math.max(insets.bottom, 12) : 8),
+            height: 58 + bottomPad,
             paddingTop: 6,
-            paddingBottom: Platform.OS === "ios" ? Math.max(insets.bottom, 12) : 8,
+            paddingBottom: bottomPad,
           },
           tabBarLabelStyle: {
             fontSize: 11,
             fontWeight: "600",
-            letterSpacing: 0.1,
           },
         }}
       >
@@ -42,36 +47,28 @@ export default function TabsLayout() {
           name="index"
           options={{
             title: t("tabPulse"),
-            tabBarIcon: ({ color }) => (
-              <IconPulse size={20} color={typeof color === "string" ? color : palette.textMuted} />
-            ),
+            tabBarIcon: ({ color }) => <IconPulse size={21} color={String(color)} />,
           }}
         />
         <Tabs.Screen
           name="research"
           options={{
             title: t("tabResearch"),
-            tabBarIcon: ({ color }) => (
-              <IconResearch size={20} color={typeof color === "string" ? color : palette.textMuted} />
-            ),
+            tabBarIcon: ({ color }) => <IconResearch size={21} color={String(color)} />,
           }}
         />
         <Tabs.Screen
           name="portfolio"
           options={{
             title: t("tabPortfolio"),
-            tabBarIcon: ({ color }) => (
-              <IconPortfolio size={20} color={typeof color === "string" ? color : palette.textMuted} />
-            ),
+            tabBarIcon: ({ color }) => <IconPortfolio size={21} color={String(color)} />,
           }}
         />
         <Tabs.Screen
           name="coach"
           options={{
             title: t("tabCoach"),
-            tabBarIcon: ({ color }) => (
-              <IconCoach size={20} color={typeof color === "string" ? color : palette.textMuted} />
-            ),
+            tabBarIcon: ({ color }) => <IconCoach size={21} color={String(color)} />,
           }}
         />
       </Tabs>
@@ -80,7 +77,7 @@ export default function TabsLayout() {
 }
 
 const styles = StyleSheet.create({
-  wrap: {
+  shell: {
     flex: 1,
   },
 });

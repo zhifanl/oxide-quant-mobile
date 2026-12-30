@@ -2,69 +2,90 @@ import { StyleSheet, Text, View } from "react-native";
 import Svg, { Circle } from "react-native-svg";
 import { DONUT_COLORS, type ThemePalette } from "../theme/tokens";
 
-export interface AllocationSlice {
-  symbol: string;
-  weightPct: number;
-  valueUsd: number;
+export interface DonutSlice {
+  label: string;
+  value: number;
 }
 
 interface AllocationDonutProps {
-  slices: AllocationSlice[];
+  slices: DonutSlice[];
+  centerTitle: string;
   centerLabel: string;
-  centerValue: string;
+  otherLabel: string;
   palette: ThemePalette;
 }
 
 export function AllocationDonut({
   slices,
+  centerTitle,
   centerLabel,
-  centerValue,
+  otherLabel,
   palette,
 }: AllocationDonutProps) {
-  const size = 148;
-  const strokeWidth = 18;
-  const radius = (size - strokeWidth) / 2;
-  const circumference = 2 * Math.PI * radius;
+  const positive = slices.filter((s) => s.value > 0);
+  const total = positive.reduce((acc, s) => acc + s.value, 0);
 
-  let cumulativePct = 0;
+  // Consolidate tail slices (> 5 items) into a clean "Other" slice so arcs and legend match 100%
+  const displaySlices: DonutSlice[] =
+    positive.length > 6
+      ? [
+          ...positive.slice(0, 5),
+          {
+            label: otherLabel,
+            value: positive.slice(5).reduce((sum, s) => sum + s.value, 0),
+          },
+        ]
+      : positive;
+
+  const size = 134;
+  const strokeWidth = 16;
+  const r = (size - strokeWidth) / 2;
+  const cx = size / 2;
+  const cy = size / 2;
+  const circ = 2 * Math.PI * r;
+
+  let offset = 0;
 
   return (
     <View style={styles.wrap}>
-      <View style={styles.ringWrap}>
-        <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+      <View style={styles.ringBox}>
+        <Svg width={size} height={size}>
           <Circle
-            cx={size / 2}
-            cy={size / 2}
-            r={radius}
-            stroke={palette.borderSubtle}
+            cx={cx}
+            cy={cy}
+            r={r}
+            stroke={palette.bgElevated}
             strokeWidth={strokeWidth}
             fill="none"
           />
-          {slices.map((s, idx) => {
-            const pct = Math.max(0, Math.min(100, s.weightPct));
-            const dash = (pct / 100) * circumference;
-            const offset = -(cumulativePct / 100) * circumference;
-            cumulativePct += pct;
-            return (
-              <Circle
-                key={s.symbol}
-                cx={size / 2}
-                cy={size / 2}
-                r={radius}
-                stroke={DONUT_COLORS[idx % DONUT_COLORS.length]}
-                strokeWidth={strokeWidth}
-                strokeDasharray={`${dash} ${circumference - dash}`}
-                strokeDashoffset={offset}
-                fill="none"
-                rotation={-90}
-                origin={`${size / 2}, ${size / 2}`}
-              />
-            );
-          })}
+          {total > 0 &&
+            displaySlices.map((s, idx) => {
+              const frac = s.value / total;
+              const segLen = Math.max(0, frac * circ - 2);
+              const dashArray = `${segLen} ${circ - segLen}`;
+              const curOffset = -offset;
+              offset += frac * circ;
+              return (
+                <Circle
+                  key={`${s.label}_${idx}`}
+                  cx={cx}
+                  cy={cy}
+                  r={r}
+                  stroke={DONUT_COLORS[idx % DONUT_COLORS.length]}
+                  strokeWidth={strokeWidth}
+                  strokeDasharray={dashArray}
+                  strokeDashoffset={curOffset}
+                  strokeLinecap="butt"
+                  fill="none"
+                  rotation={-90}
+                  origin={`${cx}, ${cy}`}
+                />
+              );
+            })}
         </Svg>
-        <View style={styles.centerText}>
+        <View style={styles.center}>
           <Text style={[styles.centerVal, { color: palette.textPrimary }]} numberOfLines={1}>
-            {centerValue}
+            {centerTitle}
           </Text>
           <Text style={[styles.centerLbl, { color: palette.textMuted }]} numberOfLines={1}>
             {centerLabel}
@@ -73,22 +94,22 @@ export function AllocationDonut({
       </View>
 
       <View style={styles.legend}>
-        {slices.slice(0, 6).map((s, idx) => (
-          <View key={s.symbol} style={styles.legendRow}>
-            <View
-              style={[
-                styles.dot,
-                { backgroundColor: DONUT_COLORS[idx % DONUT_COLORS.length] },
-              ]}
-            />
-            <Text style={[styles.legendSym, { color: palette.textPrimary }]} numberOfLines={1}>
-              {s.symbol}
-            </Text>
-            <Text style={[styles.legendPct, { color: palette.textSecondary }]}>
-              {s.weightPct.toFixed(1)}%
-            </Text>
-          </View>
-        ))}
+        {displaySlices.map((s, idx) => {
+          const pct = total > 0 ? (s.value / total) * 100 : 0;
+          return (
+            <View key={`${s.label}_${idx}`} style={styles.legendRow}>
+              <View
+                style={[styles.dot, { backgroundColor: DONUT_COLORS[idx % DONUT_COLORS.length] }]}
+              />
+              <Text style={[styles.legendName, { color: palette.textPrimary }]} numberOfLines={1}>
+                {s.label}
+              </Text>
+              <Text style={[styles.legendPct, { color: palette.textSecondary }]}>
+                {pct.toFixed(1)}%
+              </Text>
+            </View>
+          );
+        })}
       </View>
     </View>
   );
@@ -100,19 +121,20 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 16,
   },
-  ringWrap: {
-    width: 148,
-    height: 148,
+  ringBox: {
+    width: 134,
+    height: 134,
     alignItems: "center",
     justifyContent: "center",
   },
-  centerText: {
+  center: {
     position: "absolute",
     alignItems: "center",
-    paddingHorizontal: 14,
+    justifyContent: "center",
+    width: 88,
   },
   centerVal: {
-    fontSize: 15,
+    fontSize: 13.5,
     fontWeight: "700",
     fontVariant: ["tabular-nums"],
   },
@@ -122,25 +144,26 @@ const styles = StyleSheet.create({
   },
   legend: {
     flex: 1,
-    gap: 8,
+    gap: 7,
   },
   legendRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 7,
   },
   dot: {
     width: 8,
     height: 8,
     borderRadius: 4,
   },
-  legendSym: {
+  legendName: {
     flex: 1,
-    fontSize: 13,
+    fontSize: 12.5,
     fontWeight: "600",
   },
   legendPct: {
-    fontSize: 12.5,
+    fontSize: 12,
+    fontWeight: "600",
     fontVariant: ["tabular-nums"],
   },
 });

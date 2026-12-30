@@ -5,7 +5,7 @@ export interface ThemePalette {
   bgCanvas: string;
   bgSurface: string;
   bgElevated: string;
-  bgGlass: string;
+  bgOverlay: string;
   borderSubtle: string;
   borderStrong: string;
   textPrimary: string;
@@ -20,71 +20,63 @@ export interface ThemePalette {
   negativeSoft: string;
   warning: string;
   warningSoft: string;
+  chartGrid: string;
   tabBarBg: string;
   tabBarBorder: string;
-  chartGrid: string;
-  chartLine: string;
-  chartFillTop: string;
-  chartFillBottom: string;
-  statusBarStyle: "light" | "dark";
 }
 
+/**
+ * Obsidian Dark & Daylight Light palettes — tuned for WCAG AA (>= 4.5:1)
+ * contrast across primary, secondary, muted, and semantic badge typography.
+ */
 export const DARK_PALETTE: ThemePalette = {
   mode: "dark",
   bgCanvas: "#090c11",
   bgSurface: "#10151e",
   bgElevated: "#161d29",
-  bgGlass: "rgba(16, 21, 30, 0.92)",
+  bgOverlay: "rgba(5, 7, 11, 0.80)",
   borderSubtle: "rgba(148, 163, 184, 0.14)",
-  borderStrong: "rgba(148, 163, 184, 0.26)",
+  borderStrong: "rgba(148, 163, 184, 0.28)",
   textPrimary: "#f1f5f9",
-  textSecondary: "#94a3b8",
-  textMuted: "#64748b",
+  textSecondary: "#a8b6c9",
+  textMuted: "#8b9bb4",
   accent: "#38bdf8",
   accentSoft: "rgba(56, 189, 248, 0.14)",
   accentText: "#090c11",
-  positive: "#10b981",
-  positiveSoft: "rgba(16, 185, 129, 0.14)",
-  negative: "#f43f5e",
-  negativeSoft: "rgba(244, 63, 94, 0.14)",
-  warning: "#f59e0b",
-  warningSoft: "rgba(245, 158, 11, 0.14)",
-  tabBarBg: "rgba(11, 15, 22, 0.96)",
-  tabBarBorder: "rgba(148, 163, 184, 0.14)",
+  positive: "#34d399",
+  positiveSoft: "rgba(52, 211, 153, 0.14)",
+  negative: "#fb7185",
+  negativeSoft: "rgba(251, 113, 133, 0.14)",
+  warning: "#fbbf24",
+  warningSoft: "rgba(251, 191, 36, 0.14)",
   chartGrid: "rgba(148, 163, 184, 0.10)",
-  chartLine: "#38bdf8",
-  chartFillTop: "rgba(56, 189, 248, 0.24)",
-  chartFillBottom: "rgba(56, 189, 248, 0.0)",
-  statusBarStyle: "light",
+  tabBarBg: "#0d121a",
+  tabBarBorder: "rgba(148, 163, 184, 0.14)",
 };
 
 export const LIGHT_PALETTE: ThemePalette = {
   mode: "light",
-  bgCanvas: "#f5f7fb",
+  bgCanvas: "#f6f8fb",
   bgSurface: "#ffffff",
   bgElevated: "#eef2f7",
-  bgGlass: "rgba(255, 255, 255, 0.94)",
+  bgOverlay: "rgba(15, 23, 42, 0.48)",
   borderSubtle: "rgba(15, 23, 42, 0.09)",
-  borderStrong: "rgba(15, 23, 42, 0.18)",
+  borderStrong: "rgba(15, 23, 42, 0.20)",
   textPrimary: "#0f172a",
-  textSecondary: "#475569",
-  textMuted: "#64748b",
-  accent: "#0284c7",
-  accentSoft: "rgba(2, 132, 199, 0.12)",
+  textSecondary: "#334155",
+  textMuted: "#526075",
+  accent: "#0369a1",
+  accentSoft: "rgba(3, 105, 161, 0.10)",
   accentText: "#ffffff",
-  positive: "#059669",
-  positiveSoft: "rgba(5, 150, 105, 0.12)",
-  negative: "#e11d48",
-  negativeSoft: "rgba(225, 29, 72, 0.12)",
-  warning: "#d97706",
-  warningSoft: "rgba(217, 119, 6, 0.12)",
-  tabBarBg: "rgba(255, 255, 255, 0.96)",
-  tabBarBorder: "rgba(15, 23, 42, 0.10)",
+  positive: "#047857",
+  positiveSoft: "rgba(4, 120, 87, 0.11)",
+  negative: "#be123c",
+  negativeSoft: "rgba(190, 18, 60, 0.10)",
+  warning: "#92400e",
+  warningSoft: "rgba(146, 64, 14, 0.11)",
   chartGrid: "rgba(15, 23, 42, 0.07)",
-  chartLine: "#0284c7",
-  chartFillTop: "rgba(2, 132, 199, 0.20)",
-  chartFillBottom: "rgba(2, 132, 199, 0.0)",
-  statusBarStyle: "dark",
+  tabBarBg: "#ffffff",
+  tabBarBorder: "rgba(15, 23, 42, 0.09)",
 };
 
 export const RADII = {
@@ -96,14 +88,6 @@ export const RADII = {
   pill: 999,
 } as const;
 
-export const SPACING = {
-  xs: 6,
-  sm: 10,
-  md: 14,
-  lg: 18,
-  xl: 24,
-} as const;
-
 export const DONUT_COLORS = [
   "#38bdf8",
   "#10b981",
@@ -111,6 +95,6 @@ export const DONUT_COLORS = [
   "#f59e0b",
   "#ec4899",
   "#14b8a6",
+  "#f97316",
   "#a78bfa",
-  "#fb7185",
-];
+] as const;

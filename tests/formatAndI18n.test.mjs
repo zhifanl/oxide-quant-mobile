@@ -2,43 +2,45 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { TRANSLATIONS, tr } from "../src/i18n/translations.ts";
 import {
-  clamp,
   fmtCompactUsd,
+  fmtDateShort,
   fmtMultiple,
   fmtPct,
   fmtPrice,
+  fmtProfitFactor,
   fmtSignedUsd,
-  fmtUsd,
 } from "../src/utils/format.ts";
 
-test("formatting utilities handle negative compact USD, NaN, and precision cleanly", () => {
-  assert.equal(fmtCompactUsd(2_450_000_000_000), "$2.45T");
-  assert.equal(fmtCompactUsd(-42_500_000), "-$42.5M");
-  assert.equal(fmtCompactUsd(Number.NaN), "—");
-  assert.equal(fmtPrice(1234.5), "$1,234.50");
-  assert.equal(fmtPrice(0.0523), "$0.0523");
-  assert.equal(fmtUsd(-12.3), "-$12.30");
-  assert.equal(fmtSignedUsd(120.5), "+$120.50");
-  assert.equal(fmtSignedUsd(-120.5), "-$120.50");
-  assert.equal(fmtPct(3.456), "+3.46%");
-  assert.equal(fmtPct(-1.2), "-1.20%");
-  assert.equal(fmtMultiple(24.56), "24.6x");
-  assert.equal(fmtMultiple(-5), "—");
-  assert.equal(clamp(150, 0, 100), 100);
+test("formatting utilities handle negative compact USD, profit factor infinity, and locale dates", () => {
+  assert.equal(fmtCompactUsd(2_450_000_000), "$2.45B");
+  assert.equal(fmtCompactUsd(-15_200_000), "-$15.20M");
+  assert.equal(fmtPrice(123.456), "$123.46");
+  assert.equal(fmtPrice(null), "—");
+  assert.equal(fmtPct(12.345), "+12.35%");
+  assert.equal(fmtPct(-4.2), "-4.20%");
+  assert.equal(fmtSignedUsd(50), "+$50.00");
+  assert.equal(fmtSignedUsd(-12.5), "-$12.50");
+  assert.equal(fmtMultiple(24.5), "24.50x");
+  assert.equal(fmtProfitFactor(99), "∞");
+  assert.equal(fmtProfitFactor(1.85), "1.85x");
+  assert.equal(fmtDateShort("2026-10-15T12:00:00Z", "zh"), "2026/10/15");
+  assert.match(fmtDateShort("2026-10-15T12:00:00Z", "en"), /Oct/);
 });
 
-test("EN and ZH translation dictionaries have 100% key parity and zero emojis", () => {
+test("EN and ZH translation dictionaries have 100% key parity, zero emojis, and zero vendor jargon", () => {
   const enKeys = Object.keys(TRANSLATIONS.en).sort();
   const zhKeys = Object.keys(TRANSLATIONS.zh).sort();
-  assert.deepEqual(enKeys, zhKeys);
+  assert.deepEqual(enKeys, zhKeys, "EN and ZH translation keys must match 1:1");
+  assert.ok(enKeys.length >= 160);
 
-  const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u;
+  const emojiRe = /\p{Extended_Pictographic}/u;
+  const jargonRe = /(Supabase|Postgres|Cloudflare|RLS|edge tier|边缘免费)/i;
   for (const k of enKeys) {
-    const enVal = tr("en", k);
-    const zhVal = tr("zh", k);
-    assert.ok(enVal.length > 0, `Empty EN translation for ${k}`);
-    assert.ok(zhVal.length > 0, `Empty ZH translation for ${k}`);
-    assert.equal(emojiRe.test(enVal), false, `Emoji found in EN key ${k}`);
-    assert.equal(emojiRe.test(zhVal), false, `Emoji found in ZH key ${k}`);
+    assert.ok(tr("en", k).length > 0, `Empty EN string for ${k}`);
+    assert.ok(tr("zh", k).length > 0, `Empty ZH string for ${k}`);
+    assert.equal(emojiRe.test(tr("en", k)), false, `Emoji in EN:${k}`);
+    assert.equal(emojiRe.test(tr("zh", k)), false, `Emoji in ZH:${k}`);
+    assert.equal(jargonRe.test(tr("en", k)), false, `Vendor jargon in EN:${k}`);
+    assert.equal(jargonRe.test(tr("zh", k)), false, `Vendor jargon in ZH:${k}`);
   }
 });

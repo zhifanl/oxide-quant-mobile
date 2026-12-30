@@ -19,11 +19,12 @@ export const SUPABASE_PUBLISHABLE_KEY =
   "sb_publishable_TKJzWZz4-zj-gJlORJLEcA_nPpWbArB";
 
 export const APP_SCHEME = "oxidequant";
-export const API_CONTRACT_VERSION = "6.8.0";
+export const API_CONTRACT_VERSION = "6.8.3";
 
-// Storage keys (never store raw invite code plaintext in client source)
+// Storage keys (never store raw invite passphrases in client source)
 export const STORAGE_KEYS = {
   INVITE_UNLOCKED: "oxide_mobile_invite_unlocked_v1",
+  INVITE_TOKEN: "oxide_mobile_invite_token_v1",
   THEME_MODE: "oxide_mobile_theme_v1",
   LANGUAGE: "oxide_mobile_lang_v1",
   WATCHLIST: "oxide_mobile_watchlist_v1",

@@ -1,272 +1,355 @@
-import { useMemo, useState } from "react";
-import { LayoutChangeEvent, Pressable, StyleSheet, Text, View } from "react-native";
-import Svg, {
-  Circle,
-  Defs,
-  Line,
-  LinearGradient,
-  Path,
-  Rect,
-  Stop,
-} from "react-native-svg";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  type GestureResponderEvent,
+  type LayoutChangeEvent,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+import Svg, { Circle, Defs, Line, LinearGradient, Path, Rect, Stop } from "react-native-svg";
+import { type LangCode, tr } from "../i18n/translations";
 import type { CandleBar } from "../services/apiClient";
-import type { ThemePalette } from "../theme/tokens";
-import { RADII } from "../theme/tokens";
-import { clamp, fmtDateShort, fmtPct, fmtPrice } from "../utils/format";
-
-type ChartRange = "1M" | "3M" | "6M" | "1Y" | "5Y";
-
-const RANGE_BARS: Record<ChartRange, number> = {
-  "1M": 22,
-  "3M": 64,
-  "6M": 128,
-  "1Y": 252,
-  "5Y": 1260,
-};
+import { RADII, type ThemePalette } from "../theme/tokens";
+import {
+  CHART_RANGES,
+  type ChartRangeKey,
+  computeChartStats,
+  projectXToCandleIndex,
+  sliceAndDownsampleCandles,
+} from "../utils/chartMath";
+import { fmtDateShort, fmtPct, fmtPrice } from "../utils/format";
+import { hapticSelect } from "../utils/haptics";
 
 interface InteractiveChartProps {
   candles: CandleBar[];
-  support20d?: number | null;
-  resistance20d?: number | null;
+  supportLevel?: number | null;
+  resistanceLevel?: number | null;
   palette: ThemePalette;
+  lang: LangCode;
 }
 
 export function InteractiveChart({
   candles,
-  support20d,
-  resistance20d,
+  supportLevel,
+  resistanceLevel,
   palette,
+  lang,
 }: InteractiveChartProps) {
-  const [range, setRange] = useState<ChartRange>("6M");
+  const gradId = `oxArea_${useId().replace(/[^A-Za-z0-9]/g, "")}`;
+  const [range, setRange] = useState<ChartRangeKey>("1Y");
   const [chartWidth, setChartWidth] = useState(320);
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
+  const lastHapticRef = useRef(0);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
-  const visible = useMemo(() => {
-    const count = RANGE_BARS[range];
-    const sliced = candles.length > count ? candles.slice(-count) : candles;
-    if (sliced.length <= 160) return sliced;
-    // Downsample cleanly while always preserving the final bar
-    const step = Math.ceil(sliced.length / 150);
-    const out: CandleBar[] = [];
-    for (let i = 0; i < sliced.length; i += step) {
-      out.push(sliced[i]);
-    }
-    if (out[out.length - 1] !== sliced[sliced.length - 1]) {
-      out.push(sliced[sliced.length - 1]);
-    }
-    return out;
-  }, [candles, range]);
+  // Reset scrub state whenever ticker candles change
+  useEffect(() => {
+    setActiveIdx(null);
+  }, [candles]);
 
-  const stats = useMemo(() => {
-    if (visible.length < 2) return null;
-    const first = visible[0];
-    const last = visible[visible.length - 1];
-    const closes = visible.map((c) => c.close);
-    const min = Math.min(...closes);
-    const max = Math.max(...closes);
-    const maxVol = Math.max(...visible.map((c) => c.volume || 0), 1);
-    const changePct = first.close > 0 ? ((last.close - first.close) / first.close) * 100 : 0;
-    return { first, last, min, max, maxVol, changePct };
-  }, [visible]);
+  const visible = useMemo(
+    () => sliceAndDownsampleCandles(candles, range, 150),
+    [candles, range]
+  );
 
-  const chartHeight = 196;
-  const priceHeight = 152;
-  const padX = 6;
-  const padY = 12;
+  const stats = useMemo(() => computeChartStats(visible), [visible]);
+  const height = 212;
+  const priceHeight = 160;
+  const volTop = 168;
+  const volHeight = 36;
+  const padL = 4;
+  const padR = 4;
+  const plotW = Math.max(40, chartWidth - padL - padR);
 
   const handleLayout = (e: LayoutChangeEvent) => {
     const w = e.nativeEvent.layout.width;
-    if (w > 60) setChartWidth(w);
+    if (w > 40) setChartWidth(w);
   };
 
-  const updateTouchIndex = (locationX: number) => {
-    if (visible.length < 2) return;
-    const usable = Math.max(1, chartWidth - padX * 2);
-    const ratio = clamp((locationX - padX) / usable, 0, 1);
-    setActiveIdx(Math.round(ratio * (visible.length - 1)));
+  const updateIndexFromX = (locationX: number) => {
+    const idx = projectXToCandleIndex(locationX, padL, plotW, visible.length);
+    if (idx === null) return;
+    setActiveIdx((prev) => {
+      if (prev !== idx) {
+        const now = Date.now();
+        if (now - lastHapticRef.current > 70) {
+          lastHapticRef.current = now;
+          hapticSelect();
+        }
+      }
+      return idx;
+    });
   };
 
-  if (!stats) {
+  const handleResponder = (e: GestureResponderEvent) => {
+    updateIndexFromX(e.nativeEvent.locationX);
+  };
+
+  const handleWebPointer = (ev: { nativeEvent: { clientX?: number }; currentTarget?: unknown }) => {
+    if (Platform.OS !== "web") return;
+    const target = ev.currentTarget as { getBoundingClientRect?: () => { left: number } } | undefined;
+    const clientX = ev.nativeEvent?.clientX;
+    if (typeof clientX === "number" && target?.getBoundingClientRect) {
+      const rect = target.getBoundingClientRect();
+      updateIndexFromX(clientX - rect.left);
+    }
+  };
+
+  if (visible.length < 2) {
     return (
-      <View
-        style={[
-          styles.emptyWrap,
-          { backgroundColor: palette.bgElevated, borderColor: palette.borderSubtle },
-        ]}
-      >
-        <Text style={{ color: palette.textMuted, fontSize: 12 }}>No historical price bars available</Text>
+      <View style={[styles.emptyChart, { borderColor: palette.borderSubtle }]}>
+        <Text style={{ color: palette.textMuted, fontSize: 13 }}>
+          {tr(lang, "chartNoBars")}
+        </Text>
       </View>
     );
   }
 
-  const isUp = stats.changePct >= 0;
-  const strokeColor = isUp ? palette.positive : palette.negative;
-  const span = stats.max - stats.min || 1;
-  const usableW = Math.max(1, chartWidth - padX * 2);
-  const xFor = (i: number) => padX + (i / (visible.length - 1)) * usableW;
-  const yFor = (val: number) =>
-    padY + (1 - (val - stats.min) / span) * (priceHeight - padY * 2);
+  const lineColor = stats.isUp ? palette.positive : palette.negative;
+  const xFor = (i: number) => padL + (i / (visible.length - 1)) * plotW;
+  const yFor = (p: number) =>
+    10 + (1 - (p - stats.minP) / stats.spanP) * (priceHeight - 20);
 
-  const linePath = visible
-    .map((b, i) => `${i === 0 ? "M" : "L"}${xFor(i).toFixed(1)},${yFor(b.close).toFixed(1)}`)
+  const lineD = visible
+    .map((c, i) => `${i === 0 ? "M" : "L"}${xFor(i).toFixed(1)},${yFor(c.close).toFixed(1)}`)
     .join(" ");
-  const areaPath = `${linePath} L${xFor(visible.length - 1).toFixed(1)},${priceHeight} L${xFor(0).toFixed(1)},${priceHeight} Z`;
+  const areaD = `${lineD} L${xFor(visible.length - 1).toFixed(1)},${priceHeight} L${xFor(0).toFixed(1)},${priceHeight} Z`;
 
-  const inspected = activeIdx != null ? visible[activeIdx] : stats.last;
-  const inspectedChange =
-    stats.first.close > 0 ? ((inspected.close - stats.first.close) / stats.first.close) * 100 : 0;
+  const safeIdx = activeIdx !== null && activeIdx < visible.length ? activeIdx : null;
+  const inspected = safeIdx !== null ? visible[safeIdx] : visible[visible.length - 1];
+  const inspectedPct =
+    stats.firstClose > 0 ? ((inspected.close - stats.firstClose) / stats.firstClose) * 100 : 0;
 
-  const supInRange =
-    support20d != null && support20d >= stats.min && support20d <= stats.max;
-  const resInRange =
-    resistance20d != null && resistance20d >= stats.min && resistance20d <= stats.max;
+  const hasSupport =
+    supportLevel != null && supportLevel >= stats.minP && supportLevel <= stats.maxP;
+  const hasResistance =
+    resistanceLevel != null && resistanceLevel >= stats.minP && resistanceLevel <= stats.maxP;
+
+  const firstBar = candles[0];
+  const lastBar = candles[candles.length - 1];
+
+  const webPointerProps =
+    Platform.OS === "web"
+      ? ({
+          onPointerMove: handleWebPointer,
+          onPointerDown: handleWebPointer,
+          onPointerLeave: () => setActiveIdx(null),
+        } as Record<string, unknown>)
+      : {};
 
   return (
     <View>
+      {/* Dynamic Price & Scrub Readout */}
       <View style={styles.readoutRow}>
         <View>
           <Text style={[styles.readoutPrice, { color: palette.textPrimary }]}>
             {fmtPrice(inspected.close)}
           </Text>
-          <Text style={[styles.readoutMeta, { color: palette.textSecondary }]}>
-            {fmtDateShort(inspected.timestamp)} · {range}{" "}
-            <Text style={{ color: inspectedChange >= 0 ? palette.positive : palette.negative, fontWeight: "600" }}>
-              {fmtPct(inspectedChange)}
+          <View style={styles.readoutMeta}>
+            <Text
+              style={[
+                styles.readoutDelta,
+                { color: inspectedPct >= 0 ? palette.positive : palette.negative },
+              ]}
+            >
+              {fmtPct(inspectedPct)} (
+              {range === "MAX"
+                ? tr(lang, "chartRangeMax")
+                : range === "YTD"
+                ? tr(lang, "hzYtd")
+                : range}
+              )
             </Text>
-          </Text>
+            <Text style={[styles.readoutDate, { color: palette.textMuted }]}>
+              {fmtDateShort(inspected.timestamp, lang)}
+            </Text>
+          </View>
         </View>
-        <View style={styles.hiLoCol}>
-          <Text style={[styles.hiLoText, { color: palette.textMuted }]}>
-            H {fmtPrice(stats.max)}
+        <View style={styles.ohlcMini}>
+          <Text style={[styles.ohlcTxt, { color: palette.textSecondary }]}>
+            {tr(lang, "chartHigh")} {fmtPrice(inspected.high)}
           </Text>
-          <Text style={[styles.hiLoText, { color: palette.textMuted }]}>
-            L {fmtPrice(stats.min)}
+          <Text style={[styles.ohlcTxt, { color: palette.textSecondary }]}>
+            {tr(lang, "chartLow")} {fmtPrice(inspected.low)}
           </Text>
         </View>
       </View>
 
+      {/* Interactive SVG Canvas (Native touch scrub + Web pointer scrub) */}
       <View
-        style={styles.svgBox}
+        style={[styles.svgBox, { height }]}
         onLayout={handleLayout}
-        onStartShouldSetResponder={() => true}
-        onResponderGrant={(e) => updateTouchIndex(e.nativeEvent.locationX)}
-        onResponderMove={(e) => updateTouchIndex(e.nativeEvent.locationX)}
-        onResponderRelease={() => setActiveIdx(null)}
+        onStartShouldSetResponder={(e) => {
+          touchStartRef.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY };
+          return true;
+        }}
+        onMoveShouldSetResponder={(e) => {
+          if (!touchStartRef.current) return true;
+          const dx = Math.abs(e.nativeEvent.pageX - touchStartRef.current.x);
+          const dy = Math.abs(e.nativeEvent.pageY - touchStartRef.current.y);
+          return dx >= dy;
+        }}
+        onResponderGrant={handleResponder}
+        onResponderMove={handleResponder}
+        onResponderRelease={() => {
+          touchStartRef.current = null;
+          setActiveIdx(null);
+        }}
+        onResponderTerminate={() => {
+          touchStartRef.current = null;
+          setActiveIdx(null);
+        }}
+        {...webPointerProps}
       >
-        <Svg width={chartWidth} height={chartHeight}>
+        <Svg width={chartWidth} height={height}>
           <Defs>
-            <LinearGradient id="oxAreaGrad" x1="0" y1="0" x2="0" y2="1">
-              <Stop offset="0%" stopColor={strokeColor} stopOpacity={0.24} />
-              <Stop offset="100%" stopColor={strokeColor} stopOpacity={0.0} />
+            <LinearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+              <Stop offset="0" stopColor={lineColor} stopOpacity="0.26" />
+              <Stop offset="1" stopColor={lineColor} stopOpacity="0.01" />
             </LinearGradient>
           </Defs>
 
-          {[0.25, 0.5, 0.75].map((pct) => {
-            const gy = padY + pct * (priceHeight - padY * 2);
-            return (
-              <Line
-                key={pct}
-                x1={padX}
-                x2={chartWidth - padX}
-                y1={gy}
-                y2={gy}
-                stroke={palette.chartGrid}
-                strokeWidth={1}
-              />
-            );
-          })}
-
-          {resInRange && resistance20d != null && (
+          {[0.25, 0.5, 0.75].map((r) => (
             <Line
-              x1={padX}
-              x2={chartWidth - padX}
-              y1={yFor(resistance20d)}
-              y2={yFor(resistance20d)}
+              key={r}
+              x1={padL}
+              x2={chartWidth - padR}
+              y1={10 + r * (priceHeight - 20)}
+              y2={10 + r * (priceHeight - 20)}
+              stroke={palette.chartGrid}
+              strokeWidth={1}
+            />
+          ))}
+
+          {hasSupport && supportLevel != null ? (
+            <Line
+              x1={padL}
+              x2={chartWidth - padR}
+              y1={yFor(supportLevel)}
+              y2={yFor(supportLevel)}
+              stroke={palette.accent}
+              strokeOpacity={0.6}
+              strokeDasharray="4,4"
+              strokeWidth={1.1}
+            />
+          ) : null}
+
+          {hasResistance && resistanceLevel != null ? (
+            <Line
+              x1={padL}
+              x2={chartWidth - padR}
+              y1={yFor(resistanceLevel)}
+              y2={yFor(resistanceLevel)}
               stroke={palette.warning}
               strokeOpacity={0.65}
-              strokeDasharray="4 4"
-              strokeWidth={1}
+              strokeDasharray="4,4"
+              strokeWidth={1.1}
             />
-          )}
+          ) : null}
 
-          {supInRange && support20d != null && (
-            <Line
-              x1={padX}
-              x2={chartWidth - padX}
-              y1={yFor(support20d)}
-              y2={yFor(support20d)}
-              stroke={palette.accent}
-              strokeOpacity={0.65}
-              strokeDasharray="4 4"
-              strokeWidth={1}
-            />
-          )}
-
-          <Path d={areaPath} fill="url(#oxAreaGrad)" />
+          <Path d={areaD} fill={`url(#${gradId})`} />
           <Path
-            d={linePath}
+            d={lineD}
             fill="none"
-            stroke={strokeColor}
+            stroke={lineColor}
             strokeWidth={2}
             strokeLinejoin="round"
             strokeLinecap="round"
           />
 
-          {/* Compact Volume Histogram */}
-          {visible.map((b, i) => {
-            const barH = Math.max(2, ((b.volume || 0) / stats.maxVol) * 30);
-            const barW = Math.max(1.5, usableW / visible.length - 1);
-            const bx = xFor(i) - barW / 2;
-            const by = chartHeight - barH;
-            const upBar = b.close >= b.open;
+          {visible.map((c, i) => {
+            const barW = Math.max(1.2, plotW / visible.length - 1);
+            const h = Math.max(1.5, (c.volume / stats.maxV) * volHeight);
+            const isGreen = c.close >= c.open;
             return (
               <Rect
                 key={i}
-                x={bx}
-                y={by}
+                x={xFor(i) - barW / 2}
+                y={volTop + (volHeight - h)}
                 width={barW}
-                height={barH}
-                fill={upBar ? palette.positive : palette.negative}
-                fillOpacity={0.34}
+                height={h}
                 rx={1}
+                fill={isGreen ? palette.positive : palette.negative}
+                fillOpacity={safeIdx === i ? 0.92 : 0.32}
               />
             );
           })}
 
-          {activeIdx != null && (
+          {safeIdx !== null ? (
             <>
               <Line
-                x1={xFor(activeIdx)}
-                x2={xFor(activeIdx)}
-                y1={padY}
-                y2={priceHeight}
-                stroke={palette.textMuted}
-                strokeDasharray="3 3"
+                x1={xFor(safeIdx)}
+                x2={xFor(safeIdx)}
+                y1={6}
+                y2={height - 4}
+                stroke={palette.textSecondary}
+                strokeOpacity={0.55}
+                strokeDasharray="3,3"
                 strokeWidth={1}
               />
               <Circle
-                cx={xFor(activeIdx)}
-                cy={yFor(visible[activeIdx].close)}
-                r={4.5}
-                fill={strokeColor}
+                cx={xFor(safeIdx)}
+                cy={yFor(inspected.close)}
+                r={5}
+                fill={lineColor}
                 stroke={palette.bgSurface}
                 strokeWidth={2}
               />
             </>
-          )}
+          ) : null}
         </Svg>
       </View>
 
-      <View style={styles.rangeRow}>
-        {(["1M", "3M", "6M", "1Y", "5Y"] as ChartRange[]).map((r) => {
-          const active = r === range;
+      {/* Support / Resistance Legend + Loaded History Span */}
+      <View style={styles.legendRow}>
+        <View style={styles.legendLeft}>
+          {hasSupport && supportLevel != null ? (
+            <View style={styles.legendChip}>
+              <View style={[styles.dashDot, { backgroundColor: palette.accent }]} />
+              <Text style={[styles.legendTxt, { color: palette.textSecondary }]}>
+                {tr(lang, "resSupport")} {fmtPrice(supportLevel)}
+              </Text>
+            </View>
+          ) : null}
+          {hasResistance && resistanceLevel != null ? (
+            <View style={styles.legendChip}>
+              <View style={[styles.dashDot, { backgroundColor: palette.warning }]} />
+              <Text style={[styles.legendTxt, { color: palette.textSecondary }]}>
+                {tr(lang, "resResistance")} {fmtPrice(resistanceLevel)}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        {firstBar && lastBar ? (
+          <Text style={[styles.spanTxt, { color: palette.textMuted }]}>
+            {tr(lang, "chartHistorySpan")}: {fmtDateShort(firstBar.timestamp, lang)} –{" "}
+            {fmtDateShort(lastBar.timestamp, lang)}
+          </Text>
+        ) : null}
+      </View>
+
+      {/* Full History Timeframe Pills (1M · 3M · 6M · YTD · 1Y · 5Y · 10Y · MAX) */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.rangeRow}
+      >
+        {CHART_RANGES.map((r) => {
+          const active = range === r;
+          const label = r === "MAX" ? tr(lang, "chartRangeMax") : r === "YTD" ? tr(lang, "hzYtd") : r;
           return (
             <Pressable
               key={r}
               onPress={() => {
-                setRange(r);
+                hapticSelect();
                 setActiveIdx(null);
+                setRange(r);
               }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
               style={[
                 styles.rangePill,
                 {
@@ -282,18 +365,18 @@ export function InteractiveChart({
                   color: active ? palette.accent : palette.textSecondary,
                 }}
               >
-                {r}
+                {label}
               </Text>
             </Pressable>
           );
         })}
-      </View>
+      </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  emptyWrap: {
+  emptyChart: {
     height: 180,
     borderRadius: RADII.md,
     borderWidth: 1,
@@ -307,34 +390,78 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   readoutPrice: {
-    fontSize: 22,
+    fontSize: 28,
     fontWeight: "700",
-    letterSpacing: -0.4,
+    letterSpacing: -0.7,
+    fontVariant: ["tabular-nums"],
   },
   readoutMeta: {
-    fontSize: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
     marginTop: 2,
   },
-  hiLoCol: {
+  readoutDelta: {
+    fontSize: 13,
+    fontWeight: "700",
+    fontVariant: ["tabular-nums"],
+  },
+  readoutDate: {
+    fontSize: 12,
+  },
+  ohlcMini: {
     alignItems: "flex-end",
     gap: 2,
   },
-  hiLoText: {
-    fontSize: 11,
+  ohlcTxt: {
+    fontSize: 11.5,
     fontVariant: ["tabular-nums"],
   },
   svgBox: {
     width: "100%",
-    height: 196,
+  },
+  legendRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 6,
+    marginTop: 6,
+  },
+  legendLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 10,
+  },
+  legendChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+  },
+  dashDot: {
+    width: 10,
+    height: 2,
+    borderRadius: 1,
+  },
+  legendTxt: {
+    fontSize: 11,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  spanTxt: {
+    fontSize: 10.5,
+    fontVariant: ["tabular-nums"],
   },
   rangeRow: {
     flexDirection: "row",
-    gap: 8,
+    gap: 6,
     marginTop: 10,
+    paddingRight: 4,
   },
   rangePill: {
-    flex: 1,
-    paddingVertical: 7,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
     borderRadius: RADII.pill,
     borderWidth: 1,
     alignItems: "center",

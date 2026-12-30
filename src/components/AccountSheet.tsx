@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,19 +13,26 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { startNativeOAuth, supabase } from "../services/supabase";
+import {
+  sendMagicSignInOtp,
+  sendPasswordResetEmail,
+  signInWithEmailPassword,
+  signUpWithEmail,
+  startNativeOAuth,
+} from "../services/supabase";
 import { useApp } from "../store/AppContext";
 import { RADII } from "../theme/tokens";
-import { IconClose, IconGitHub, IconGoogle, IconLock, IconTrash } from "./Icons";
+import { hapticImpact, hapticNotify, hapticSelect } from "../utils/haptics";
+import { IconClose, IconLock, IconRefresh, IconTrash } from "./Icons";
 
 export function AccountSheet() {
   const insets = useSafeAreaInsets();
   const {
     palette,
-    themeMode,
-    setThemeMode,
     lang,
     setLang,
+    themeMode,
+    setThemeMode,
     t,
     user,
     displayName,
@@ -31,12 +40,12 @@ export function AccountSheet() {
     syncCloudNow,
     signOut,
     wipeAccountData,
+    lockInviteGate,
     watchlist,
     addWatchlistSymbol,
     removeWatchlistSymbol,
     geminiKey,
     saveGeminiKey,
-    lockInviteGate,
     accountSheetOpen,
     setAccountSheetOpen,
   } = useApp();
@@ -44,60 +53,153 @@ export function AccountSheet() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
-  const [authFeedback, setAuthFeedback] = useState("");
+  const [authFeedback, setAuthFeedback] = useState<{ text: string; tone: "ok" | "err" } | null>(
+    null
+  );
+  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
   const [newTicker, setNewTicker] = useState("");
   const [keyDraft, setKeyDraft] = useState(geminiKey);
+  const [keyFeedback, setKeyFeedback] = useState<string | null>(null);
+
+  // Sync keyDraft whenever SecureStore hydrates or wipeAccountData clears geminiKey
+  useEffect(() => {
+    setKeyDraft(geminiKey);
+  }, [geminiKey, accountSheetOpen]);
 
   const handleOAuth = async (provider: "google" | "github") => {
     setAuthBusy(true);
-    setAuthFeedback("");
-    const res = await startNativeOAuth(provider);
-    setAuthBusy(false);
-    if (!res.ok && res.error) {
-      setAuthFeedback(res.error);
+    setAuthFeedback(null);
+    try {
+      const res = await startNativeOAuth(provider);
+      if (!res.ok) {
+        const msg =
+          res.code === "cancelled"
+            ? t("acctOAuthCancelled")
+            : res.error || t("acctOAuthFailed");
+        setAuthFeedback({ text: msg, tone: "err" });
+      } else {
+        hapticNotify("success");
+      }
+    } catch {
+      setAuthFeedback({ text: t("acctOAuthFailed"), tone: "err" });
+    } finally {
+      setAuthBusy(false);
     }
   };
 
   const handleEmailAuth = async (mode: "signin" | "signup") => {
     const cleanEmail = email.trim();
     if (!cleanEmail || password.length < 6) {
-      setAuthFeedback("Enter a valid email and password (6+ characters).");
+      setAuthFeedback({ text: t("acctEmailInvalid"), tone: "err" });
       return;
     }
     setAuthBusy(true);
-    setAuthFeedback("");
+    setAuthFeedback(null);
     try {
-      const { error } =
-        mode === "signin"
-          ? await supabase.auth.signInWithPassword({ email: cleanEmail, password })
-          : await supabase.auth.signUp({ email: cleanEmail, password });
-      if (error) {
-        setAuthFeedback(error.message);
+      if (mode === "signup") {
+        const res = await signUpWithEmail(cleanEmail, password);
+        if (res.error) {
+          setAuthFeedback({ text: res.error, tone: "err" });
+        } else if (res.existingAccount) {
+          setAuthFeedback({ text: t("acctExistingAccount"), tone: "err" });
+        } else if (res.hasSession) {
+          hapticNotify("success");
+          setAuthFeedback({ text: t("acctSignedInSynced"), tone: "ok" });
+        } else {
+          hapticNotify("success");
+          setAuthFeedback({ text: t("acctAccountCreated"), tone: "ok" });
+        }
       } else {
-        setAuthFeedback(
-          mode === "signup"
-            ? "Account created — check your email to confirm."
-            : "Signed in and syncing across devices."
-        );
-        setPassword("");
+        const res = await signInWithEmailPassword(cleanEmail, password);
+        if (res.error) {
+          setAuthFeedback({ text: res.error, tone: "err" });
+        } else {
+          hapticNotify("success");
+          setAuthFeedback({ text: t("acctSignedInSynced"), tone: "ok" });
+        }
       }
     } finally {
       setAuthBusy(false);
     }
   };
 
+  const handleEmailLinkAction = async (kind: "reset" | "magic") => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      setAuthFeedback({ text: t("acctEmailOnlyRequired"), tone: "err" });
+      return;
+    }
+    setAuthBusy(true);
+    setAuthFeedback(null);
+    try {
+      const res =
+        kind === "reset"
+          ? await sendPasswordResetEmail(cleanEmail)
+          : await sendMagicSignInOtp(cleanEmail);
+      if (res.error) {
+        setAuthFeedback({ text: res.error, tone: "err" });
+      } else {
+        hapticNotify("success");
+        setAuthFeedback({
+          text: kind === "reset" ? t("acctResetSent") : t("acctMagicSent"),
+          tone: "ok",
+        });
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    hapticSelect();
+    setSyncFeedback(null);
+    const res = await syncCloudNow();
+    setSyncFeedback(res.ok ? t("acctSyncSuccess") : t("acctSyncError"));
+  };
+
   const confirmWipe = () => {
+    if (Platform.OS === "web") {
+      if (typeof window !== "undefined" && window.confirm(t("acctDeleteConfirm"))) {
+        wipeAccountData().catch(() => {});
+      }
+      return;
+    }
     Alert.alert(t("acctDeleteData"), t("acctDeleteConfirm"), [
       { text: t("portCancel"), style: "cancel" },
       {
         text: t("acctDeleteData"),
         style: "destructive",
         onPress: () => {
+          hapticNotify("warning");
           wipeAccountData().catch(() => {});
         },
       },
     ]);
   };
+
+  const handleAddTicker = () => {
+    const clean = newTicker.trim().toUpperCase();
+    if (!clean) return;
+    hapticSelect();
+    addWatchlistSymbol(clean);
+    setNewTicker("");
+  };
+
+  const handleSaveKey = async () => {
+    await saveGeminiKey(keyDraft);
+    hapticNotify("success");
+    setKeyFeedback(t("acctGeminiSaved"));
+  };
+
+  const handleClearKey = async () => {
+    setKeyDraft("");
+    await saveGeminiKey("");
+    hapticImpact("light");
+    setKeyFeedback(t("acctGeminiCleared"));
+  };
+
+  const primaryName = displayName || user?.email || t("acctVerifiedInvestor");
+  const showSecondaryEmail = Boolean(user?.email && primaryName !== user.email);
 
   return (
     <Modal
@@ -106,10 +208,11 @@ export function AccountSheet() {
       presentationStyle="pageSheet"
       onRequestClose={() => setAccountSheetOpen(false)}
     >
-      <View
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
         style={[
-          styles.root,
-          { backgroundColor: palette.bgCanvas, paddingTop: Math.max(insets.top, 14) },
+          styles.container,
+          { backgroundColor: palette.bgCanvas, paddingTop: Math.max(insets.top, 16) },
         ]}
       >
         <View style={[styles.header, { borderBottomColor: palette.borderSubtle }]}>
@@ -118,8 +221,10 @@ export function AccountSheet() {
           </Text>
           <Pressable
             onPress={() => setAccountSheetOpen(false)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={t("a11yClose")}
             style={styles.closeBtn}
-            accessibilityLabel="Close account sheet"
           >
             <IconClose size={20} color={palette.textSecondary} />
           </Pressable>
@@ -128,76 +233,107 @@ export function AccountSheet() {
         <ScrollView
           contentContainerStyle={[
             styles.scrollBody,
-            { paddingBottom: Math.max(insets.bottom, 24) + 12 },
+            { paddingBottom: Math.max(insets.bottom, 24) + 16 },
           ]}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
         >
-          {/* Cloud Auth & Sync Card */}
+          {/* Identity & Cloud Sync Card */}
           <View
             style={[
               styles.card,
               { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
             ]}
           >
-            <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
-              {user ? t("acctSignedInAs") : t("acctSignInTitle")}
-            </Text>
-            <Text style={[styles.cardSub, { color: palette.textSecondary }]}>
-              {user
-                ? `${displayName || user.email || "Verified Investor"} · ${user.email || ""}`
-                : t("acctSignInSub")}
-            </Text>
-
             {user ? (
-              <View style={styles.rowBtns}>
-                <Pressable
-                  onPress={() => syncCloudNow()}
-                  disabled={syncingCloud}
-                  style={[styles.primaryBtn, { backgroundColor: palette.accent, flex: 1 }]}
-                >
-                  {syncingCloud ? (
-                    <ActivityIndicator color={palette.accentText} size="small" />
-                  ) : (
-                    <Text style={[styles.primaryBtnTxt, { color: palette.accentText }]}>
-                      {t("acctSyncNow")}
-                    </Text>
-                  )}
-                </Pressable>
-                <Pressable
-                  onPress={() => signOut()}
-                  style={[
-                    styles.outlineBtn,
-                    { borderColor: palette.borderStrong, flex: 1 },
-                  ]}
-                >
-                  <Text style={[styles.outlineBtnTxt, { color: palette.textPrimary }]}>
-                    {t("acctSignOut")}
+              <>
+                <Text style={[styles.sectionSub, { color: palette.textMuted }]}>
+                  {t("acctSignedInAs")}
+                </Text>
+                <Text style={[styles.userEmail, { color: palette.textPrimary }]}>
+                  {primaryName}
+                </Text>
+                {showSecondaryEmail ? (
+                  <Text style={[styles.userMeta, { color: palette.textSecondary }]}>
+                    {user.email}
                   </Text>
-                </Pressable>
-              </View>
+                ) : null}
+
+                <View style={styles.btnRow}>
+                  <Pressable
+                    onPress={handleSyncNow}
+                    disabled={syncingCloud}
+                    style={[
+                      styles.secondaryBtn,
+                      { borderColor: palette.borderStrong, flex: 1 },
+                    ]}
+                  >
+                    {syncingCloud ? (
+                      <ActivityIndicator size="small" color={palette.accent} />
+                    ) : (
+                      <>
+                        <IconRefresh size={14} color={palette.accent} />
+                        <Text style={[styles.secondaryBtnTxt, { color: palette.accent }]}>
+                          {t("acctSyncNow")}
+                        </Text>
+                      </>
+                    )}
+                  </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      hapticImpact("light");
+                      signOut();
+                    }}
+                    style={[
+                      styles.secondaryBtn,
+                      { borderColor: palette.borderStrong, flex: 1 },
+                    ]}
+                  >
+                    <Text style={[styles.secondaryBtnTxt, { color: palette.textPrimary }]}>
+                      {t("acctSignOut")}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {syncFeedback ? (
+                  <Text style={[styles.feedbackTxt, { color: palette.accent }]}>
+                    {syncFeedback}
+                  </Text>
+                ) : null}
+              </>
             ) : (
               <>
-                <View style={styles.oauthRow}>
+                <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>
+                  {t("acctSignInTitle")}
+                </Text>
+                <Text style={[styles.sectionSub, { color: palette.textSecondary }]}>
+                  {t("acctSignInSub")}
+                </Text>
+
+                <View style={styles.oauthCol}>
                   <Pressable
                     onPress={() => handleOAuth("google")}
                     disabled={authBusy}
                     style={[
                       styles.oauthBtn,
-                      { backgroundColor: palette.bgElevated, borderColor: palette.borderSubtle },
+                      { backgroundColor: palette.bgElevated, borderColor: palette.borderStrong },
                     ]}
                   >
-                    <IconGoogle size={16} />
-                    <Text style={[styles.oauthTxt, { color: palette.textPrimary }]}>Google</Text>
+                    <Text style={[styles.oauthTxt, { color: palette.textPrimary }]}>
+                      {t("acctGoogle")}
+                    </Text>
                   </Pressable>
                   <Pressable
                     onPress={() => handleOAuth("github")}
                     disabled={authBusy}
                     style={[
                       styles.oauthBtn,
-                      { backgroundColor: palette.bgElevated, borderColor: palette.borderSubtle },
+                      { backgroundColor: palette.bgElevated, borderColor: palette.borderStrong },
                     ]}
                   >
-                    <IconGitHub size={16} color={palette.textPrimary} />
-                    <Text style={[styles.oauthTxt, { color: palette.textPrimary }]}>GitHub</Text>
+                    <Text style={[styles.oauthTxt, { color: palette.textPrimary }]}>
+                      {t("acctGithub")}
+                    </Text>
                   </Pressable>
                 </View>
 
@@ -206,14 +342,14 @@ export function AccountSheet() {
                   onChangeText={setEmail}
                   placeholder={t("acctEmailLabel")}
                   placeholderTextColor={palette.textMuted}
-                  keyboardType="email-address"
                   autoCapitalize="none"
+                  keyboardType="email-address"
                   style={[
                     styles.input,
                     {
+                      color: palette.textPrimary,
                       backgroundColor: palette.bgElevated,
                       borderColor: palette.borderSubtle,
-                      color: palette.textPrimary,
                     },
                   ]}
                 />
@@ -226,56 +362,83 @@ export function AccountSheet() {
                   style={[
                     styles.input,
                     {
+                      color: palette.textPrimary,
                       backgroundColor: palette.bgElevated,
                       borderColor: palette.borderSubtle,
-                      color: palette.textPrimary,
                     },
                   ]}
                 />
-                {authFeedback ? (
-                  <Text style={[styles.feedbackTxt, { color: palette.accent }]}>
-                    {authFeedback}
-                  </Text>
-                ) : null}
-                <View style={styles.rowBtns}>
+
+                <View style={styles.btnRow}>
                   <Pressable
                     onPress={() => handleEmailAuth("signin")}
                     disabled={authBusy}
                     style={[styles.primaryBtn, { backgroundColor: palette.accent, flex: 1 }]}
                   >
-                    <Text style={[styles.primaryBtnTxt, { color: palette.accentText }]}>
-                      {t("acctSignInBtn")}
-                    </Text>
+                    {authBusy ? (
+                      <ActivityIndicator size="small" color={palette.accentText} />
+                    ) : (
+                      <Text style={[styles.primaryBtnTxt, { color: palette.accentText }]}>
+                        {t("acctSignInBtn")}
+                      </Text>
+                    )}
                   </Pressable>
                   <Pressable
                     onPress={() => handleEmailAuth("signup")}
                     disabled={authBusy}
                     style={[
-                      styles.outlineBtn,
+                      styles.secondaryBtn,
                       { borderColor: palette.borderStrong, flex: 1 },
                     ]}
                   >
-                    <Text style={[styles.outlineBtnTxt, { color: palette.textPrimary }]}>
+                    <Text style={[styles.secondaryBtnTxt, { color: palette.textPrimary }]}>
                       {t("acctSignUpBtn")}
                     </Text>
                   </Pressable>
                 </View>
+
+                <View style={styles.auxLinkRow}>
+                  <Pressable onPress={() => handleEmailLinkAction("magic")} disabled={authBusy}>
+                    <Text style={[styles.auxLinkTxt, { color: palette.accent }]}>
+                      {t("acctMagicBtn")}
+                    </Text>
+                  </Pressable>
+                  <Pressable onPress={() => handleEmailLinkAction("reset")} disabled={authBusy}>
+                    <Text style={[styles.auxLinkTxt, { color: palette.textSecondary }]}>
+                      {t("acctForgotBtn")}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {authFeedback ? (
+                  <Text
+                    style={[
+                      styles.feedbackTxt,
+                      {
+                        color:
+                          authFeedback.tone === "ok" ? palette.positive : palette.negative,
+                      },
+                    ]}
+                  >
+                    {authFeedback.text}
+                  </Text>
+                ) : null}
               </>
             )}
           </View>
 
-          {/* Appearance & Language */}
+          {/* Preferences (Language & Theme) */}
           <View
             style={[
               styles.card,
               { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
             ]}
           >
-            <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
+            <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>
               {t("acctPreferences")}
             </Text>
 
-            <View style={styles.prefRow}>
+            <View style={styles.prefBlock}>
               <Text style={[styles.prefLabel, { color: palette.textSecondary }]}>
                 {t("acctLanguage")}
               </Text>
@@ -285,7 +448,12 @@ export function AccountSheet() {
                   return (
                     <Pressable
                       key={code}
-                      onPress={() => setLang(code)}
+                      onPress={() => {
+                        hapticSelect();
+                        setLang(code);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
                       style={[
                         styles.segBtn,
                         {
@@ -297,7 +465,7 @@ export function AccountSheet() {
                       <Text
                         style={{
                           fontSize: 12.5,
-                          fontWeight: "600",
+                          fontWeight: active ? "700" : "500",
                           color: active ? palette.accent : palette.textSecondary,
                         }}
                       >
@@ -309,17 +477,22 @@ export function AccountSheet() {
               </View>
             </View>
 
-            <View style={styles.prefRow}>
+            <View style={styles.prefBlock}>
               <Text style={[styles.prefLabel, { color: palette.textSecondary }]}>
                 {t("acctTheme")}
               </Text>
               <View style={styles.segRow}>
-                {(["dark", "light"] as const).map((mode) => {
-                  const active = themeMode === mode;
+                {(["dark", "light"] as const).map((m) => {
+                  const active = themeMode === m;
                   return (
                     <Pressable
-                      key={mode}
-                      onPress={() => setThemeMode(mode)}
+                      key={m}
+                      onPress={() => {
+                        hapticSelect();
+                        setThemeMode(m);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
                       style={[
                         styles.segBtn,
                         {
@@ -331,11 +504,11 @@ export function AccountSheet() {
                       <Text
                         style={{
                           fontSize: 12.5,
-                          fontWeight: "600",
+                          fontWeight: active ? "700" : "500",
                           color: active ? palette.accent : palette.textSecondary,
                         }}
                       >
-                        {mode === "dark" ? t("acctThemeDark") : t("acctThemeLight")}
+                        {m === "dark" ? t("acctThemeDark") : t("acctThemeLight")}
                       </Text>
                     </Pressable>
                   );
@@ -351,77 +524,87 @@ export function AccountSheet() {
               { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
             ]}
           >
-            <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
+            <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>
               {t("acctWatchlistTitle")}
             </Text>
             <View style={styles.addRow}>
               <TextInput
                 value={newTicker}
                 onChangeText={setNewTicker}
-                placeholder="NVDA, SPY, VFV.TO..."
+                placeholder="NVDA, AAPL, VFIAX..."
                 placeholderTextColor={palette.textMuted}
                 autoCapitalize="characters"
+                returnKeyType="done"
+                onSubmitEditing={handleAddTicker}
                 style={[
                   styles.input,
                   {
                     flex: 1,
                     marginTop: 0,
+                    color: palette.textPrimary,
                     backgroundColor: palette.bgElevated,
                     borderColor: palette.borderSubtle,
-                    color: palette.textPrimary,
                   },
                 ]}
               />
               <Pressable
-                onPress={() => {
-                  if (newTicker.trim()) {
-                    addWatchlistSymbol(newTicker.trim());
-                    setNewTicker("");
-                  }
-                }}
-                style={[styles.smallBtn, { backgroundColor: palette.accent }]}
+                onPress={handleAddTicker}
+                style={[styles.addBtn, { backgroundColor: palette.accent }]}
               >
                 <Text style={{ color: palette.accentText, fontWeight: "700", fontSize: 13 }}>
                   {t("acctWatchlistAdd")}
                 </Text>
               </Pressable>
             </View>
-            <View style={styles.chipsWrap}>
+
+            <View style={styles.chipWrap}>
               {watchlist.map((sym) => (
-                <Pressable
+                <View
                   key={sym}
-                  onPress={() => removeWatchlistSymbol(sym)}
                   style={[
-                    styles.symChip,
+                    styles.wlChip,
                     { backgroundColor: palette.bgElevated, borderColor: palette.borderSubtle },
                   ]}
                 >
                   <Text style={{ color: palette.textPrimary, fontSize: 12.5, fontWeight: "600" }}>
                     {sym}
                   </Text>
-                  <IconClose size={12} color={palette.textMuted} />
-                </Pressable>
+                  <Pressable
+                    onPress={() => {
+                      hapticImpact("light");
+                      removeWatchlistSymbol(sym);
+                    }}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${t("a11yClose")} ${sym}`}
+                  >
+                    <IconClose size={13} color={palette.textMuted} />
+                  </Pressable>
+                </View>
               ))}
             </View>
           </View>
 
-          {/* Free Gemini AI Key */}
+          {/* Optional Free Gemini AI Key */}
           <View
             style={[
               styles.card,
               { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
             ]}
           >
-            <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
+            <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>
               {t("acctGeminiTitle")}
             </Text>
-            <Text style={[styles.cardSub, { color: palette.textSecondary }]}>
+            <Text style={[styles.sectionSub, { color: palette.textSecondary }]}>
               {t("acctGeminiSub")}
             </Text>
             <View style={styles.addRow}>
               <TextInput
                 value={keyDraft}
-                onChangeText={setKeyDraft}
+                onChangeText={(txt) => {
+                  setKeyDraft(txt);
+                  if (keyFeedback) setKeyFeedback(null);
+                }}
                 placeholder="AIza..."
                 placeholderTextColor={palette.textMuted}
                 secureTextEntry
@@ -431,61 +614,68 @@ export function AccountSheet() {
                   {
                     flex: 1,
                     marginTop: 0,
+                    color: palette.textPrimary,
                     backgroundColor: palette.bgElevated,
                     borderColor: palette.borderSubtle,
-                    color: palette.textPrimary,
                   },
                 ]}
               />
               <Pressable
-                onPress={() => saveGeminiKey(keyDraft)}
-                style={[styles.smallBtn, { backgroundColor: palette.accent }]}
+                onPress={handleSaveKey}
+                style={[styles.addBtn, { backgroundColor: palette.accent }]}
               >
-                <Text style={{ color: palette.accentText, fontWeight: "700", fontSize: 12.5 }}>
+                <Text style={{ color: palette.accentText, fontWeight: "700", fontSize: 13 }}>
                   {t("acctGeminiSave")}
                 </Text>
               </Pressable>
             </View>
+            {geminiKey ? (
+              <Pressable onPress={handleClearKey} style={styles.clearKeyBtn}>
+                <Text style={{ color: palette.textSecondary, fontSize: 12, fontWeight: "600" }}>
+                  {t("acctGeminiClear")}
+                </Text>
+              </Pressable>
+            ) : null}
+            {keyFeedback ? (
+              <Text style={[styles.feedbackTxt, { color: palette.positive }]}>{keyFeedback}</Text>
+            ) : null}
           </View>
 
-          {/* Security & Data Deletion (Store-Ready Compliance) */}
-          <View style={styles.dangerActions}>
+          {/* Security & Data Controls */}
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
+            ]}
+          >
             <Pressable
-              onPress={() => lockInviteGate()}
-              style={[
-                styles.actionRowBtn,
-                { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
-              ]}
+              onPress={() => {
+                hapticImpact("medium");
+                lockInviteGate();
+              }}
+              style={[styles.dangerRow, { borderBottomColor: palette.borderSubtle }]}
             >
               <IconLock size={16} color={palette.textSecondary} />
-              <Text style={{ color: palette.textPrimary, fontSize: 13.5, fontWeight: "600" }}>
+              <Text style={[styles.dangerTxt, { color: palette.textPrimary }]}>
                 {t("acctLockApp")}
               </Text>
             </Pressable>
 
-            <Pressable
-              onPress={confirmWipe}
-              style={[
-                styles.actionRowBtn,
-                { backgroundColor: palette.negativeSoft, borderColor: palette.negative },
-              ]}
-            >
+            <Pressable onPress={confirmWipe} style={[styles.dangerRow, { borderBottomWidth: 0 }]}>
               <IconTrash size={16} color={palette.negative} />
-              <Text style={{ color: palette.negative, fontSize: 13.5, fontWeight: "600" }}>
+              <Text style={[styles.dangerTxt, { color: palette.negative }]}>
                 {t("acctDeleteData")}
               </Text>
             </Pressable>
           </View>
         </ScrollView>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-  },
+  container: { flex: 1 },
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -499,7 +689,7 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   closeBtn: {
-    padding: 6,
+    padding: 8,
   },
   scrollBody: {
     padding: 16,
@@ -510,29 +700,33 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     padding: 16,
   },
-  cardTitle: {
+  sectionTitle: {
     fontSize: 15,
     fontWeight: "700",
   },
-  cardSub: {
+  sectionSub: {
     fontSize: 12.5,
     marginTop: 3,
     lineHeight: 18,
   },
-  oauthRow: {
-    flexDirection: "row",
-    gap: 10,
-    marginTop: 12,
+  userEmail: {
+    fontSize: 17,
+    fontWeight: "700",
+    marginTop: 4,
+  },
+  userMeta: {
+    fontSize: 12.5,
+    marginTop: 2,
+  },
+  oauthCol: {
+    gap: 8,
+    marginTop: 14,
   },
   oauthBtn: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    paddingVertical: 11,
+    paddingVertical: 12,
     borderRadius: RADII.md,
     borderWidth: 1,
+    alignItems: "center",
   },
   oauthTxt: {
     fontSize: 13.5,
@@ -542,21 +736,17 @@ const styles = StyleSheet.create({
     marginTop: 10,
     borderRadius: RADII.md,
     borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
     fontSize: 14,
   },
-  feedbackTxt: {
-    fontSize: 12.5,
-    marginTop: 8,
-  },
-  rowBtns: {
+  btnRow: {
     flexDirection: "row",
     gap: 10,
     marginTop: 12,
   },
   primaryBtn: {
-    paddingVertical: 11,
+    paddingVertical: 12,
     borderRadius: RADII.md,
     alignItems: "center",
     justifyContent: "center",
@@ -565,73 +755,93 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: "700",
   },
-  outlineBtn: {
+  secondaryBtn: {
+    flexDirection: "row",
+    gap: 6,
     paddingVertical: 11,
     borderRadius: RADII.md,
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
   },
-  outlineBtnTxt: {
-    fontSize: 13.5,
+  secondaryBtnTxt: {
+    fontSize: 13,
     fontWeight: "600",
   },
-  prefRow: {
+  auxLinkRow: {
     flexDirection: "row",
-    alignItems: "center",
     justifyContent: "space-between",
     marginTop: 12,
+    paddingHorizontal: 2,
+  },
+  auxLinkTxt: {
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  feedbackTxt: {
+    fontSize: 12.5,
+    marginTop: 10,
+    lineHeight: 17,
+  },
+  prefBlock: {
+    marginTop: 14,
+    gap: 8,
   },
   prefLabel: {
-    fontSize: 13.5,
-    fontWeight: "500",
+    fontSize: 12.5,
+    fontWeight: "600",
   },
   segRow: {
     flexDirection: "row",
     gap: 8,
   },
   segBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    flex: 1,
+    paddingVertical: 9,
     borderRadius: RADII.pill,
     borderWidth: 1,
+    alignItems: "center",
   },
   addRow: {
     flexDirection: "row",
-    alignItems: "center",
     gap: 8,
-    marginTop: 10,
+    marginTop: 12,
   },
-  smallBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+  addBtn: {
+    paddingHorizontal: 16,
     borderRadius: RADII.md,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  chipsWrap: {
+  clearKeyBtn: {
+    marginTop: 8,
+    alignSelf: "flex-start",
+    paddingVertical: 4,
+  },
+  chipWrap: {
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 8,
     marginTop: 12,
   },
-  symChip: {
+  wlChip: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 7,
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: RADII.pill,
     borderWidth: 1,
   },
-  dangerActions: {
-    gap: 10,
-  },
-  actionRowBtn: {
+  dangerRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-    paddingVertical: 13,
-    borderRadius: RADII.md,
-    borderWidth: 1,
+    gap: 10,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  dangerTxt: {
+    fontSize: 14,
+    fontWeight: "600",
   },
 });

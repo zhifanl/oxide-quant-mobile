@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   typecheck-test-and-bundle:
-    name: TypeScript, Unit Tests, Quality Guards & Metro Web Export
+    name: TypeScript, Unit Tests, Cross-Repo Parity & Metro Web Export
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -37,11 +37,21 @@ jobs:
       - name: Run Node unit test suites
         run: npm test
 
-      - name: Run quality, zero-emoji & secret guards
-        run: npm run lint:guards
+      - name: Run AGENTS.md Architecture, Security & Cross-Repo Parity Gate
+        run: npm run review:agent
 
-      - name: Validate Expo app config
-        run: npx expo config --json > /dev/null
+      - name: Validate public Expo config (iOS & Android identifiers, plugins & privacy manifest)
+        run: |
+          npx expo config --type public --json > /tmp/expo-config.json
+          node -e '
+            const fs = require("node:fs");
+            const cfg = JSON.parse(fs.readFileSync("/tmp/expo-config.json", "utf8"));
+            if (cfg.scheme !== "oxidequant") throw new Error("scheme mismatch");
+            if (!cfg.ios?.bundleIdentifier || !cfg.android?.package) throw new Error("missing store IDs");
+            console.log("Expo public config validated:", cfg.slug, cfg.version, cfg.ios.bundleIdentifier);
+          '
 
       - name: Verify Metro Web production bundle export
-        run: npx expo export --platform web --output-dir dist
+        run: |
+          npx expo export --platform web --output-dir dist
+          test -f dist/index.html

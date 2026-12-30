@@ -26,9 +26,10 @@ npm-debug.*
 yarn-debug.*
 yarn-error.*
 
-# macOS
+# macOS & local agent settings
 .DS_Store
 *.pem
+.claude/
 
 # local env files
 .env*.local

@@ -1,4 +1,3 @@
-import * as Haptics from "expo-haptics";
 import { useState } from "react";
 import {
   ActivityIndicator,
@@ -6,6 +5,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -14,6 +14,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useApp } from "../store/AppContext";
 import { RADII } from "../theme/tokens";
+import { hapticNotify, hapticSelect } from "../utils/haptics";
 import { IconLock } from "./Icons";
 
 const INVITE_HERO = require("../../assets/invite-hero.jpg");
@@ -24,122 +25,185 @@ export function InviteGateModal() {
   const { palette, lang, setLang, t, unlockWithInvite } = useApp();
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
-  const [errorMsg, setErrorMsg] = useState("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleSubmit = async () => {
-    const trimmed = code.trim();
-    if (!trimmed) {
+    const clean = code.trim();
+    if (!clean) {
       setErrorMsg(t("inviteErrorEmpty"));
       return;
     }
     setBusy(true);
-    setErrorMsg("");
-    const res = await unlockWithInvite(trimmed);
+    setErrorMsg(null);
+    const res = await unlockWithInvite(clean);
     setBusy(false);
+
     if (res.ok) {
-      if (Platform.OS !== "web") {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      }
+      hapticNotify("success");
       setCode("");
     } else {
-      if (Platform.OS !== "web") {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      hapticNotify("error");
+      if (res.error === "network_error") {
+        setErrorMsg(t("inviteErrorNetwork"));
+      } else if (res.error === "rate_limited") {
+        setErrorMsg(
+          res.retryAfterSec
+            ? `${t("inviteErrorRateLimited")} (${res.retryAfterSec}s)`
+            : t("inviteErrorRateLimited")
+        );
+      } else {
+        setErrorMsg(t("inviteErrorInvalid"));
       }
-      setErrorMsg(
-        res.error === "network_error" ? t("inviteErrorNetwork") : t("inviteErrorInvalid")
-      );
     }
   };
+
+  const isLight = palette.mode === "light";
 
   return (
     <View style={[styles.backdrop, { backgroundColor: palette.bgCanvas }]}>
       <Image source={INVITE_HERO} style={styles.heroBg} resizeMode="cover" />
-      <View style={styles.scrim} />
+      <View
+        style={[
+          styles.scrim,
+          {
+            backgroundColor: isLight
+              ? "rgba(246, 248, 251, 0.80)"
+              : "rgba(9, 12, 17, 0.78)",
+          },
+        ]}
+      />
 
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={[
-          styles.inner,
-          { paddingTop: Math.max(insets.top, 20) + 12, paddingBottom: Math.max(insets.bottom, 20) },
-        ]}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        style={styles.flex}
       >
-        <View style={styles.topRow}>
-          <View style={styles.brandChip}>
-            <Image source={BRAND_ICON} style={styles.icon} />
-            <Text style={styles.badgeTxt}>{t("inviteBadge")}</Text>
-          </View>
-          <Pressable
-            onPress={() => setLang(lang === "en" ? "zh" : "en")}
-            style={styles.langBtn}
-          >
-            <Text style={styles.langTxt}>{lang === "en" ? "中文" : "EN"}</Text>
-          </Pressable>
-        </View>
-
-        <View
-          style={[
-            styles.card,
+        <ScrollView
+          contentContainerStyle={[
+            styles.scrollContent,
             {
-              backgroundColor: "rgba(15, 20, 29, 0.92)",
-              borderColor: "rgba(148, 163, 184, 0.22)",
+              paddingTop: Math.max(insets.top, 20) + 12,
+              paddingBottom: Math.max(insets.bottom, 20) + 12,
             },
           ]}
+          keyboardShouldPersistTaps="handled"
+          bounces={false}
         >
-          <View style={styles.lockIconCircle}>
-            <IconLock size={22} color="#38bdf8" />
-          </View>
-          <Text style={styles.title}>{t("inviteTitle")}</Text>
-          <Text style={styles.subtitle}>{t("inviteSubtitle")}</Text>
-
-          <Text style={styles.fieldLabel}>{t("inviteLabel")}</Text>
-          <TextInput
-            value={code}
-            onChangeText={(v) => {
-              setCode(v);
-              if (errorMsg) setErrorMsg("");
-            }}
-            placeholder={t("invitePlaceholder")}
-            placeholderTextColor="#64748b"
-            secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="go"
-            onSubmitEditing={handleSubmit}
-            style={styles.input}
-          />
-
-          {errorMsg ? <Text style={styles.errText}>{errorMsg}</Text> : null}
-
-          <Pressable
-            onPress={handleSubmit}
-            disabled={busy}
-            style={({ pressed }) => [
-              styles.submitBtn,
-              { opacity: busy ? 0.65 : pressed ? 0.88 : 1 },
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor: isLight
+                  ? "rgba(255, 255, 255, 0.96)"
+                  : "rgba(16, 21, 30, 0.94)",
+                borderColor: palette.borderStrong,
+              },
             ]}
           >
-            {busy ? (
-              <ActivityIndicator color="#090c11" size="small" />
-            ) : (
-              <Text style={styles.submitTxt}>{t("inviteUnlock")}</Text>
-            )}
-          </Pressable>
+            <View style={styles.topRow}>
+              <View style={[styles.badge, { backgroundColor: palette.accentSoft }]}>
+                <IconLock size={12} color={palette.accent} />
+                <Text style={[styles.badgeTxt, { color: palette.accent }]}>
+                  {t("inviteBadge")}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => {
+                  hapticSelect();
+                  setLang(lang === "en" ? "zh" : "en");
+                }}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={t("a11yLang")}
+                style={[styles.langPill, { borderColor: palette.borderStrong }]}
+              >
+                <Text style={[styles.langTxt, { color: palette.textPrimary }]}>
+                  {lang === "en" ? "中文" : "EN"}
+                </Text>
+              </Pressable>
+            </View>
 
-          <Text style={styles.footnote}>{t("inviteFootnote")}</Text>
-        </View>
+            <View style={styles.brandRow}>
+              <Image source={BRAND_ICON} style={styles.icon} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.title, { color: palette.textPrimary }]}>
+                  {t("inviteTitle")}
+                </Text>
+                <Text style={[styles.subtitle, { color: palette.textSecondary }]}>
+                  {t("inviteSubtitle")}
+                </Text>
+              </View>
+            </View>
+
+            <Text style={[styles.label, { color: palette.textSecondary }]}>
+              {t("inviteLabel")}
+            </Text>
+            <TextInput
+              value={code}
+              onChangeText={(txt) => {
+                setCode(txt);
+                if (errorMsg) setErrorMsg(null);
+              }}
+              placeholder={t("invitePlaceholder")}
+              placeholderTextColor={palette.textMuted}
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="go"
+              onSubmitEditing={handleSubmit}
+              style={[
+                styles.input,
+                {
+                  color: palette.textPrimary,
+                  backgroundColor: palette.bgElevated,
+                  borderColor: errorMsg ? palette.negative : palette.borderStrong,
+                },
+              ]}
+            />
+
+            {errorMsg ? (
+              <Text style={[styles.errorTxt, { color: palette.negative }]}>{errorMsg}</Text>
+            ) : null}
+
+            <Pressable
+              onPress={handleSubmit}
+              disabled={busy}
+              accessibilityRole="button"
+              style={({ pressed }) => [
+                styles.unlockBtn,
+                {
+                  backgroundColor: palette.accent,
+                  opacity: busy || pressed ? 0.85 : 1,
+                },
+              ]}
+            >
+              {busy ? (
+                <View style={styles.busyRow}>
+                  <ActivityIndicator color={palette.accentText} size="small" />
+                  <Text style={[styles.unlockTxt, { color: palette.accentText }]}>
+                    {t("inviteVerifying")}
+                  </Text>
+                </View>
+              ) : (
+                <Text style={[styles.unlockTxt, { color: palette.accentText }]}>
+                  {t("inviteUnlock")}
+                </Text>
+              )}
+            </Pressable>
+
+            <Text style={[styles.footnote, { color: palette.textMuted }]}>
+              {t("inviteFootnote")}
+            </Text>
+          </View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1 },
   backdrop: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    zIndex: 99,
+    flex: 1,
   },
   heroBg: {
     position: "absolute",
@@ -149,7 +213,7 @@ const styles = StyleSheet.create({
     left: 0,
     width: "100%",
     height: "100%",
-    opacity: 0.72,
+    opacity: 0.55,
   },
   scrim: {
     position: "absolute",
@@ -157,122 +221,107 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     left: 0,
-    backgroundColor: "rgba(9, 12, 17, 0.56)",
   },
-  inner: {
-    flex: 1,
-    justifyContent: "space-between",
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: "center",
+    alignItems: "center",
     paddingHorizontal: 20,
+  },
+  card: {
+    width: "100%",
+    maxWidth: 400,
+    borderRadius: RADII.xl,
+    borderWidth: 1,
+    padding: 22,
   },
   topRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    marginBottom: 18,
   },
-  brandChip: {
+  badge: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
-    backgroundColor: "rgba(15, 20, 29, 0.82)",
-    borderColor: "rgba(148, 163, 184, 0.24)",
-    borderWidth: 1,
+    gap: 6,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 5,
     borderRadius: RADII.pill,
-  },
-  icon: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
   },
   badgeTxt: {
-    color: "#cbd5e1",
     fontSize: 10.5,
     fontWeight: "700",
-    letterSpacing: 0.8,
+    letterSpacing: 0.7,
   },
-  langBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+  langPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
     borderRadius: RADII.pill,
     borderWidth: 1,
-    borderColor: "rgba(148, 163, 184, 0.28)",
-    backgroundColor: "rgba(15, 20, 29, 0.82)",
   },
   langTxt: {
-    color: "#38bdf8",
     fontSize: 12,
-    fontWeight: "700",
+    fontWeight: "600",
   },
-  card: {
-    borderRadius: RADII.xl,
-    borderWidth: 1,
-    padding: 22,
-    marginBottom: 18,
-  },
-  lockIconCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: "rgba(56, 189, 248, 0.14)",
-    borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.35)",
+  brandRow: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 14,
+    gap: 14,
+    marginBottom: 22,
+  },
+  icon: {
+    width: 56,
+    height: 56,
+    borderRadius: 15,
   },
   title: {
-    color: "#f8fafc",
-    fontSize: 24,
+    fontSize: 21,
     fontWeight: "700",
-    letterSpacing: -0.5,
+    letterSpacing: -0.4,
   },
   subtitle: {
-    color: "#94a3b8",
-    fontSize: 13.5,
-    lineHeight: 20,
-    marginTop: 6,
-    marginBottom: 18,
+    fontSize: 12.5,
+    lineHeight: 18,
+    marginTop: 4,
   },
-  fieldLabel: {
-    color: "#cbd5e1",
+  label: {
     fontSize: 12,
     fontWeight: "600",
     marginBottom: 6,
   },
   input: {
-    backgroundColor: "rgba(9, 12, 17, 0.9)",
     borderWidth: 1,
-    borderColor: "rgba(148, 163, 184, 0.25)",
     borderRadius: RADII.md,
     paddingHorizontal: 14,
     paddingVertical: 13,
-    color: "#f8fafc",
     fontSize: 15,
   },
-  errText: {
-    color: "#fb7185",
+  errorTxt: {
     fontSize: 12.5,
     marginTop: 8,
     fontWeight: "500",
   },
-  submitBtn: {
+  unlockBtn: {
     marginTop: 14,
-    backgroundColor: "#38bdf8",
     borderRadius: RADII.md,
     paddingVertical: 14,
     alignItems: "center",
+    justifyContent: "center",
   },
-  submitTxt: {
-    color: "#090c11",
+  busyRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  unlockTxt: {
     fontSize: 15,
     fontWeight: "700",
   },
   footnote: {
-    color: "#64748b",
     fontSize: 11,
     lineHeight: 16,
     textAlign: "center",
-    marginTop: 14,
+    marginTop: 16,
   },
 });

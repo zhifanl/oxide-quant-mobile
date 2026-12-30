@@ -1,8 +1,8 @@
-import * as Haptics from "expo-haptics";
-import { Image, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useApp } from "../store/AppContext";
 import { RADII } from "../theme/tokens";
+import { hapticSelect } from "../utils/haptics";
 import { IconResearch, IconUser } from "./Icons";
 
 const BRAND_ICON = require("../../assets/icon.png");
@@ -17,36 +17,53 @@ export function TopHeader() {
     user,
     displayName,
     marketPulse,
-    setSearchModalOpen,
+    equityMarketStatus,
     setAccountSheetOpen,
+    setSearchModalOpen,
   } = useApp();
 
-  const rawMkt = String(marketPulse?.market_status || "").toUpperCase();
-  const sessionLabel =
-    rawMkt === "REG_MKT"
-      ? t("marketOpen")
-      : rawMkt === "PRE_MKT"
-      ? t("preMarket")
-      : rawMkt === "POST_MKT"
-      ? t("afterHours")
-      : rawMkt === "CLOSED"
-      ? t("marketClosed")
-      : t("liveFeed");
+  // Prefer live equity session status when .SPX reports CLOSED during pre/after-hours
+  const pulseRaw = (marketPulse?.market_status || "").toUpperCase();
+  const eqRaw = (equityMarketStatus || "").toUpperCase();
+  const effectiveStatus =
+    pulseRaw === "REG_MKT" || pulseRaw === "OPEN"
+      ? pulseRaw
+      : eqRaw && eqRaw !== "CLOSED"
+      ? eqRaw
+      : pulseRaw;
 
-  const initials = user
-    ? (displayName || user.email || "OX").slice(0, 2).toUpperCase()
-    : "";
+  const isOpen = effectiveStatus === "REG_MKT" || effectiveStatus === "OPEN";
+  const isPre = effectiveStatus.includes("PRE");
+  const isPost = effectiveStatus.includes("POST") || effectiveStatus.includes("AFTER");
+  const isClosed = effectiveStatus.includes("CLOS");
 
-  const tapFeedback = () => {
-    if (Platform.OS !== "web") {
-      Haptics.selectionAsync().catch(() => {});
-    }
+  const statusText = isOpen
+    ? t("marketOpen")
+    : isPre
+    ? t("preMarket")
+    : isPost
+    ? t("afterHours")
+    : isClosed
+    ? t("marketClosed")
+    : t("liveFeed");
+
+  const dotColor = isOpen
+    ? palette.positive
+    : isPre || isPost
+    ? palette.warning
+    : palette.textMuted;
+
+  const avatarInitial = (displayName || user?.email || "").trim().charAt(0).toUpperCase();
+
+  const handleToggleLang = () => {
+    hapticSelect();
+    setLang(lang === "en" ? "zh" : "en");
   };
 
   return (
     <View
       style={[
-        styles.bar,
+        styles.wrap,
         {
           paddingTop: Math.max(insets.top, 10) + 6,
           backgroundColor: palette.bgCanvas,
@@ -55,74 +72,60 @@ export function TopHeader() {
       ]}
     >
       <View style={styles.left}>
-        <Image source={BRAND_ICON} style={styles.logo} />
-        <View>
-          <Text style={[styles.brand, { color: palette.textPrimary }]}>OxideQuant</Text>
+        <Image source={BRAND_ICON} style={styles.brandIcon} />
+        <View style={{ flexShrink: 1 }}>
+          <Text style={[styles.brandName, { color: palette.textPrimary }]} numberOfLines={1}>
+            OxideQuant
+          </Text>
           <View style={styles.statusRow}>
-            <View
-              style={[
-                styles.statusDot,
-                { backgroundColor: rawMkt === "CLOSED" ? palette.textMuted : palette.positive },
-              ]}
-            />
-            <Text style={[styles.statusText, { color: palette.textSecondary }]}>
-              {sessionLabel}
+            <View style={[styles.dot, { backgroundColor: dotColor }]} />
+            <Text style={[styles.statusTxt, { color: palette.textSecondary }]} numberOfLines={1}>
+              {statusText}
             </Text>
           </View>
         </View>
       </View>
 
-      <View style={styles.actions}>
+      <View style={styles.right}>
         <Pressable
-          accessibilityLabel="Search tickers"
           onPress={() => {
-            tapFeedback();
+            hapticSelect();
             setSearchModalOpen(true);
           }}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={t("a11ySearch")}
           style={[
-            styles.iconPill,
+            styles.iconBtn,
             { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
           ]}
         >
-          <IconResearch size={16} color={palette.textSecondary} />
+          <IconResearch size={17} color={palette.textPrimary} />
         </Pressable>
 
         <Pressable
-          accessibilityLabel="Switch language"
-          onPress={() => {
-            tapFeedback();
-            setLang(lang === "en" ? "zh" : "en");
-          }}
+          onPress={handleToggleLang}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={t("a11yLang")}
           style={[
-            styles.langPill,
+            styles.langBtn,
             { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
           ]}
         >
-          <Text
-            style={[
-              styles.langTxt,
-              { color: lang === "en" ? palette.accent : palette.textMuted },
-            ]}
-          >
-            EN
-          </Text>
-          <Text style={{ color: palette.textMuted, fontSize: 10 }}>/</Text>
-          <Text
-            style={[
-              styles.langTxt,
-              { color: lang === "zh" ? palette.accent : palette.textMuted },
-            ]}
-          >
-            中文
+          <Text style={[styles.langTxt, { color: palette.accent }]}>
+            {lang === "en" ? "中文" : "EN"}
           </Text>
         </Pressable>
 
         <Pressable
-          accessibilityLabel="Open account sheet"
           onPress={() => {
-            tapFeedback();
+            hapticSelect();
             setAccountSheetOpen(true);
           }}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={t("a11yAccount")}
           style={[
             styles.avatarBtn,
             {
@@ -131,8 +134,8 @@ export function TopHeader() {
             },
           ]}
         >
-          {user ? (
-            <Text style={[styles.avatarInitials, { color: palette.accent }]}>{initials}</Text>
+          {avatarInitial ? (
+            <Text style={[styles.avatarTxt, { color: palette.accent }]}>{avatarInitial}</Text>
           ) : (
             <IconUser size={16} color={palette.textSecondary} />
           )}
@@ -143,25 +146,26 @@ export function TopHeader() {
 }
 
 const styles = StyleSheet.create({
-  bar: {
+  wrap: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 16,
-    paddingBottom: 10,
+    paddingBottom: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   left: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
+    flexShrink: 1,
   },
-  logo: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
+  brandIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
   },
-  brand: {
+  brandName: {
     fontSize: 16,
     fontWeight: "700",
     letterSpacing: -0.3,
@@ -172,51 +176,50 @@ const styles = StyleSheet.create({
     gap: 5,
     marginTop: 1,
   },
-  statusDot: {
+  dot: {
     width: 6,
     height: 6,
     borderRadius: 3,
   },
-  statusText: {
+  statusTxt: {
     fontSize: 11,
     fontWeight: "500",
   },
-  actions: {
+  right: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
   },
-  iconPill: {
-    width: 34,
-    height: 34,
+  iconBtn: {
+    width: 36,
+    height: 36,
     borderRadius: RADII.pill,
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
   },
-  langPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    paddingHorizontal: 9,
-    height: 34,
+  langBtn: {
+    height: 36,
+    paddingHorizontal: 11,
     borderRadius: RADII.pill,
     borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
   },
   langTxt: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "700",
   },
   avatarBtn: {
-    width: 34,
-    height: 34,
+    width: 36,
+    height: 36,
     borderRadius: RADII.pill,
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
   },
-  avatarInitials: {
-    fontSize: 12,
+  avatarTxt: {
+    fontSize: 14,
     fontWeight: "700",
   },
 });

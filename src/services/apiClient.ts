@@ -2,6 +2,7 @@ import { EDGE_API_BASE } from "../config/env";
 import type { LangCode } from "../i18n/translations";
 import { buildApiUrl } from "../utils/network";
 import {
+  type AnalystRatingBreakdown,
   type AnalystRatingRow,
   type AnalystTargetsResponse,
   type InsiderFlowResponse,
@@ -9,8 +10,9 @@ import {
   type PsychologyAnalysisReport,
   type PsychologyBiasCard,
   type PsychologyMonthlyCell,
-  type XbrlAnnualRow,
   type XbrlFinancialsResponse,
+  type XbrlFinancialsSummary,
+  type XbrlPeriodRow,
   normalizeAnalystTargetsResponse,
   normalizeInsiderFlowResponse,
   normalizePsychologyReport,
@@ -18,6 +20,7 @@ import {
 } from "../utils/normalizers";
 
 export type {
+  AnalystRatingBreakdown,
   AnalystRatingRow,
   AnalystTargetsResponse,
   InsiderFlowResponse,
@@ -25,8 +28,9 @@ export type {
   PsychologyAnalysisReport,
   PsychologyBiasCard,
   PsychologyMonthlyCell,
-  XbrlAnnualRow,
   XbrlFinancialsResponse,
+  XbrlFinancialsSummary,
+  XbrlPeriodRow,
 };
 export {
   normalizeAnalystTargetsResponse,
@@ -40,6 +44,7 @@ export interface BenchmarkQuote {
   inspect_symbol?: string;
   label?: string;
   name?: string;
+  kind?: string;
   last: number | null;
   change_pct: number | null;
 }
@@ -57,6 +62,14 @@ export interface SectorQuote {
   group?: string;
   last: number | null;
   change_pct: number | null;
+  ret_1d?: number | null;
+  ret_3d?: number | null;
+  ret_5d?: number | null;
+  ret_30d?: number | null;
+  ret_90d?: number | null;
+  ret_ytd?: number | null;
+  trend_code?: string | null;
+  trend_label?: string | null;
   range_52w_pct?: number | null;
 }
 
@@ -98,11 +111,14 @@ export interface WatchlistQuote {
   name?: string;
   last: number | null;
   change_pct: number | null;
+  market_status?: string | null;
   extended_last?: number | null;
   extended_change_pct?: number | null;
   extended_type?: string | null;
   forward_pe?: number | null;
   market_cap_view?: string | null;
+  next_earnings_date?: string | null;
+  div_ex_date?: string | null;
   range_52w_pct?: number | null;
   sparkline?: number[];
 }
@@ -114,6 +130,16 @@ export interface CandleBar {
   low: number;
   close: number;
   volume: number;
+}
+
+export interface TechnicalIndicatorSignal {
+  name?: string;
+  label?: string;
+  value?: string | number;
+  signal?: string;
+  direction?: string;
+  tone?: string;
+  note?: string;
 }
 
 export interface InvestorDossierResponse {
@@ -135,7 +161,21 @@ export interface InvestorDossierResponse {
   overall_score?: number | null;
   overall_verdict?: string | null;
   headline_thesis?: string | null;
+  news_sentiment_label?: string | null;
   candles: CandleBar[];
+  price_zones?: {
+    support_level?: number | null;
+    resistance_level?: number | null;
+    accumulation_low?: number | null;
+    accumulation_high?: number | null;
+    protective_stop?: number | null;
+    reward_risk_ratio?: number | null;
+  } | null;
+  factor_grades?: Array<{
+    factor?: string;
+    grade?: string;
+    score?: number;
+  }>;
   fundamentals?: {
     name?: string;
     sector?: string;
@@ -153,18 +193,28 @@ export interface InvestorDossierResponse {
     beta?: number | null;
     high_52w?: number | null;
     low_52w?: number | null;
+    next_earnings_date?: string | null;
+    div_ex_date?: string | null;
   } | null;
   technical_guide?: {
     overall_direction?: string;
+    overall_tone?: string;
     overall_summary?: string;
     prior_support?: number | null;
     prior_resistance?: number | null;
     support_20d?: number | null;
     resistance_20d?: number | null;
     sr_status_code?: string;
+    sr_status_badge?: string;
+    sr_tone?: string;
     sr_headline?: string;
     sr_instruction?: string;
-    trend_headline?: string;
+    relative_volume_20d?: number | null;
+    up_down_volume_ratio_20d?: number | null;
+    macd_line?: number | null;
+    macd_signal?: number | null;
+    macd_histogram?: number | null;
+    indicator_signals?: TechnicalIndicatorSignal[];
   } | null;
   news_items?: Array<{
     title: string;
@@ -172,6 +222,7 @@ export interface InvestorDossierResponse {
     publisher?: string;
     published_at?: string;
     url?: string;
+    sentiment_label?: string;
   }>;
   bull_case?: string[];
   bear_risks?: string[];
@@ -185,26 +236,39 @@ export interface UniverseInstrument {
   sector?: string;
 }
 
+export interface AiBriefCitation {
+  label: string;
+  value: string;
+}
+
 export interface AiBriefResponse {
   headline?: string;
   summary?: string;
   stance_badge?: string;
+  stance_tone?: string;
   bullets?: string[];
   risks?: string[];
   action_plan?: string;
+  citations?: AiBriefCitation[];
   model?: string;
-  source?: string;
   error?: string;
 }
 
-export class EdgeApiError extends Error {
+export class MarketApiError extends Error {
   status: number;
+  code: "rate_limited" | "invalid_response" | "invite_required" | "http_error";
   retryAfterSec?: number;
 
-  constructor(message: string, status: number, retryAfterSec?: number) {
+  constructor(
+    message: string,
+    status: number,
+    code: "rate_limited" | "invalid_response" | "invite_required" | "http_error" = "http_error",
+    retryAfterSec?: number
+  ) {
     super(message);
-    this.name = "EdgeApiError";
+    this.name = "MarketApiError";
     this.status = status;
+    this.code = code;
     this.retryAfterSec = retryAfterSec;
   }
 }
@@ -215,15 +279,25 @@ interface CacheEntry<T> {
 }
 
 const responseCache = new Map<string, CacheEntry<unknown>>();
+const inFlightRequests = new Map<string, Promise<unknown>>();
+let activeInviteToken: string | null = null;
+let inviteExpiredHandler: (() => void) | null = null;
 
-export function clearEdgeCache(): void {
-  responseCache.clear();
+export function setActiveInviteToken(token: string | null): void {
+  const clean = (token || "").replace(/[\r\n\t]/g, "").trim();
+  activeInviteToken = clean || null;
 }
 
-export function buildEdgeUrl(
-  path: string,
-  params?: Record<string, string | number | undefined>
-): string {
+export function setInviteExpiredHandler(handler: (() => void) | null): void {
+  inviteExpiredHandler = handler;
+}
+
+export function clearMarketCache(): void {
+  responseCache.clear();
+  inFlightRequests.clear();
+}
+
+function apiUrl(path: string, params?: Record<string, string | number | undefined>): string {
   return buildApiUrl(EDGE_API_BASE, path, params);
 }
 
@@ -241,12 +315,13 @@ async function fetchJsonWithTimeout<T>(
       headers: {
         Accept: "application/json",
         ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(activeInviteToken ? { "X-Oxide-Invite-Token": activeInviteToken } : {}),
         ...(options.headers || {}),
       },
     });
     if (resp.status === 429) {
-      const retry = Number(resp.headers.get("Retry-After") || "30");
-      throw new EdgeApiError(`Rate limited — retry in ${retry}s`, 429, retry);
+      const retry = Math.max(5, Number(resp.headers.get("Retry-After") || "30"));
+      throw new MarketApiError(`RATE_LIMITED:${retry}`, 429, "rate_limited", retry);
     }
     const text = await resp.text();
     let parsed: unknown = {};
@@ -254,15 +329,20 @@ async function fetchJsonWithTimeout<T>(
       try {
         parsed = JSON.parse(text);
       } catch {
-        throw new EdgeApiError("Unexpected non-JSON response from edge", resp.status);
+        throw new MarketApiError("INVALID_JSON_RESPONSE", resp.status, "invalid_response");
       }
     }
     if (!resp.ok) {
+      const errCode = (parsed as { error?: string })?.error;
+      if (resp.status === 401 && errCode === "invite_required") {
+        inviteExpiredHandler?.();
+        throw new MarketApiError("INVITE_REQUIRED", 401, "invite_required");
+      }
       const msg =
         (parsed as { message?: string; error?: string })?.message ||
-        (parsed as { error?: string })?.error ||
+        errCode ||
         `HTTP ${resp.status}`;
-      throw new EdgeApiError(msg, resp.status);
+      throw new MarketApiError(msg, resp.status, "http_error");
     }
     return parsed as T;
   } finally {
@@ -281,34 +361,54 @@ async function cachedRequest<T>(
   if (!force && existing && now - existing.ts < ttlMs) {
     return existing.data;
   }
-  try {
-    const data = await fetcher();
-    responseCache.set(cacheKey, { ts: now, data });
-    return data;
-  } catch (err) {
-    // Graceful last-known-value fallback when offline or rate-limited
-    if (existing) return existing.data;
-    throw err;
+  if (!force) {
+    const active = inFlightRequests.get(cacheKey) as Promise<T> | undefined;
+    if (active) return active;
   }
+
+  const req = (async () => {
+    try {
+      const data = await fetcher();
+      responseCache.set(cacheKey, { ts: Date.now(), data });
+      return data;
+    } catch (err) {
+      if (existing) return existing.data;
+      throw err;
+    } finally {
+      inFlightRequests.delete(cacheKey);
+    }
+  })();
+
+  inFlightRequests.set(cacheKey, req);
+  return req;
 }
 
 export async function verifyInviteCodeServer(
   code: string
-): Promise<{ unlocked: boolean; error?: string; retryAfterSec?: number }> {
+): Promise<{ unlocked: boolean; inviteToken?: string; error?: string; retryAfterSec?: number }> {
   const clean = code.trim();
   if (!clean) return { unlocked: false, error: "empty" };
   try {
-    const res = await fetchJsonWithTimeout<{ unlocked: boolean; error?: string }>(
-      buildEdgeUrl("/api/invite/verify"),
+    const res = await fetchJsonWithTimeout<{
+      unlocked: boolean;
+      invite_token?: string;
+      token?: string;
+      error?: string;
+    }>(
+      apiUrl("/api/invite/verify"),
       {
         method: "POST",
         body: JSON.stringify({ code: clean }),
       },
       10_000
     );
-    return { unlocked: Boolean(res?.unlocked), error: res?.error };
+    const token = res?.invite_token || res?.token || undefined;
+    if (res?.unlocked && token) {
+      setActiveInviteToken(token);
+    }
+    return { unlocked: Boolean(res?.unlocked), inviteToken: token, error: res?.error };
   } catch (err) {
-    if (err instanceof EdgeApiError) {
+    if (err instanceof MarketApiError) {
       if (err.status === 401) return { unlocked: false, error: "invalid_invite_code" };
       if (err.status === 429) {
         return { unlocked: false, error: "rate_limited", retryAfterSec: err.retryAfterSec };
@@ -318,11 +418,15 @@ export async function verifyInviteCodeServer(
   }
 }
 
+export async function lockInviteSessionServer(): Promise<void> {
+  await fetchJsonWithTimeout(apiUrl("/api/invite/lock"), { method: "POST" }, 5_000).catch(() => {});
+}
+
 export function fetchMarketPulse(force = false): Promise<MarketPulseResponse> {
   return cachedRequest(
     "market_pulse",
     60_000,
-    () => fetchJsonWithTimeout<MarketPulseResponse>(buildEdgeUrl("/api/market-pulse"), {}, 16_000),
+    () => fetchJsonWithTimeout<MarketPulseResponse>(apiUrl("/api/market-pulse"), {}, 16_000),
     force
   );
 }
@@ -331,7 +435,7 @@ export function fetchSectorTrends(force = false): Promise<SectorTrendsResponse> 
   return cachedRequest(
     "sector_trends",
     300_000,
-    () => fetchJsonWithTimeout<SectorTrendsResponse>(buildEdgeUrl("/api/sector-trends"), {}, 18_000),
+    () => fetchJsonWithTimeout<SectorTrendsResponse>(apiUrl("/api/sector-trends"), {}, 18_000),
     force
   );
 }
@@ -340,7 +444,7 @@ export function fetchWatchlistQuotes(
   symbols: string[],
   includeSparklines = true,
   force = false
-): Promise<{ fetched_at?: string; quotes: Record<string, WatchlistQuote> }> {
+): Promise<{ fetched_at?: string; market_status?: string; quotes: Record<string, WatchlistQuote> }> {
   const clean = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))).slice(
     0,
     25
@@ -355,9 +459,10 @@ export function fetchWatchlistQuotes(
     async () => {
       const raw = await fetchJsonWithTimeout<{
         fetched_at?: string;
+        market_status?: string;
         quotes?: Record<string, WatchlistQuote> | WatchlistQuote[];
       }>(
-        buildEdgeUrl("/api/watchlist-quotes"),
+        apiUrl("/api/watchlist-quotes"),
         {
           method: "POST",
           body: JSON.stringify({ symbols: clean, include_sparklines: includeSparklines }),
@@ -374,7 +479,7 @@ export function fetchWatchlistQuotes(
           map[k.toUpperCase()] = { ...q, symbol: (q?.symbol || k).toUpperCase() };
         }
       }
-      return { fetched_at: raw?.fetched_at, quotes: map };
+      return { fetched_at: raw?.fetched_at, market_status: raw?.market_status, quotes: map };
     },
     force
   );
@@ -389,7 +494,7 @@ export function fetchLiveUniverse(force = false): Promise<{
     600_000,
     () =>
       fetchJsonWithTimeout<{ default_watchlist?: string[]; instruments: UniverseInstrument[] }>(
-        buildEdgeUrl("/api/intel", { action: "universe" }),
+        apiUrl("/api/intel", { action: "universe" }),
         {},
         15_000
       ),
@@ -403,13 +508,32 @@ export async function searchLiveSymbols(query: string): Promise<UniverseInstrume
   const res = await fetchJsonWithTimeout<{
     results?: UniverseInstrument[];
     instruments?: UniverseInstrument[];
-  }>(buildEdgeUrl("/api/intel", { action: "search", q }), {}, 10_000);
+  }>(apiUrl("/api/intel", { action: "search", q }), {}, 10_000);
   return res?.results || res?.instruments || [];
+}
+
+export function fetchCandles(
+  symbol: string,
+  timeframe = "1d",
+  limit = 2000
+): Promise<{ symbol: string; candles: CandleBar[] }> {
+  const clean = symbol.trim().toUpperCase();
+  return cachedRequest(`candles:${clean}:${timeframe}:${limit}`, 600_000, async () => {
+    const raw = await fetchJsonWithTimeout<{ symbol?: string; candles?: CandleBar[] }>(
+      apiUrl("/api/candles", { symbol: clean, timeframe, limit }),
+      {},
+      14_000
+    );
+    return {
+      symbol: clean,
+      candles: Array.isArray(raw?.candles) ? raw.candles : [],
+    };
+  });
 }
 
 export function fetchInvestorDossier(
   symbol: string,
-  limit = 1260,
+  limit = 12_000,
   force = false
 ): Promise<InvestorDossierResponse> {
   const clean = symbol.trim().toUpperCase();
@@ -418,51 +542,72 @@ export function fetchInvestorDossier(
     120_000,
     () =>
       fetchJsonWithTimeout<InvestorDossierResponse>(
-        buildEdgeUrl("/api/investor/dossier"),
+        apiUrl("/api/investor/dossier"),
         {
           method: "POST",
           body: JSON.stringify({ symbol: clean, limit }),
         },
-        20_000
+        22_000
       ),
     force
   );
 }
 
-export function fetchXbrlFinancials(symbol: string): Promise<XbrlFinancialsResponse> {
+export function fetchXbrlFinancials(
+  symbol: string,
+  force = false
+): Promise<XbrlFinancialsResponse> {
   const clean = symbol.trim().toUpperCase();
-  return cachedRequest(`xbrl:${clean}`, 600_000, async () => {
-    const raw = await fetchJsonWithTimeout<Record<string, unknown>>(
-      buildEdgeUrl("/api/intel", { action: "xbrl_financials", symbol: clean }),
-      {},
-      15_000
-    );
-    return normalizeXbrlResponse(raw, clean);
-  });
+  return cachedRequest(
+    `xbrl:${clean}`,
+    600_000,
+    async () => {
+      const raw = await fetchJsonWithTimeout<Record<string, unknown>>(
+        apiUrl("/api/intel", { action: "xbrl_financials", symbol: clean }),
+        {},
+        15_000
+      );
+      return normalizeXbrlResponse(raw, clean);
+    },
+    force
+  );
 }
 
-export function fetchAnalystTargets(symbol: string): Promise<AnalystTargetsResponse> {
+export function fetchAnalystTargets(
+  symbol: string,
+  force = false
+): Promise<AnalystTargetsResponse> {
   const clean = symbol.trim().toUpperCase();
-  return cachedRequest(`analysts:${clean}`, 600_000, async () => {
-    const raw = await fetchJsonWithTimeout<Record<string, unknown>>(
-      buildEdgeUrl("/api/intel", { action: "analyst_targets", symbol: clean }),
-      {},
-      15_000
-    );
-    return normalizeAnalystTargetsResponse(raw, clean);
-  });
+  return cachedRequest(
+    `analysts:${clean}`,
+    600_000,
+    async () => {
+      const raw = await fetchJsonWithTimeout<Record<string, unknown>>(
+        apiUrl("/api/intel", { action: "analyst_targets", symbol: clean }),
+        {},
+        15_000
+      );
+      return normalizeAnalystTargetsResponse(raw, clean);
+    },
+    force
+  );
 }
 
-export function fetchInsiderFlow(symbol: string): Promise<InsiderFlowResponse> {
+export function fetchInsiderFlow(symbol: string, force = false): Promise<InsiderFlowResponse> {
   const clean = symbol.trim().toUpperCase();
-  return cachedRequest(`insiders:${clean}`, 600_000, async () => {
-    const raw = await fetchJsonWithTimeout<Record<string, unknown>>(
-      buildEdgeUrl("/api/intel", { action: "insider_flow", symbol: clean }),
-      {},
-      15_000
-    );
-    return normalizeInsiderFlowResponse(raw, clean);
-  });
+  return cachedRequest(
+    `insiders:${clean}`,
+    600_000,
+    async () => {
+      const raw = await fetchJsonWithTimeout<Record<string, unknown>>(
+        apiUrl("/api/intel", { action: "insider_flow", symbol: clean }),
+        {},
+        15_000
+      );
+      return normalizeInsiderFlowResponse(raw, clean);
+    },
+    force
+  );
 }
 
 export async function analyzeTradingPsychology(payload: {
@@ -485,7 +630,7 @@ export async function analyzeTradingPsychology(payload: {
   journal_entries?: Array<Record<string, unknown>>;
 }): Promise<PsychologyAnalysisReport> {
   const raw = await fetchJsonWithTimeout<Record<string, unknown>>(
-    buildEdgeUrl("/api/psychology/analyze"),
+    apiUrl("/api/psychology/analyze"),
     {
       method: "POST",
       body: JSON.stringify({
@@ -495,7 +640,7 @@ export async function analyzeTradingPsychology(payload: {
         journal_entries: payload.journal_entries || [],
       }),
     },
-    22_000
+    25_000
   );
   return normalizePsychologyReport(raw);
 }
@@ -508,11 +653,12 @@ export async function fetchOnDemandAiBrief(
   userGeminiKey?: string
 ): Promise<AiBriefResponse> {
   const headers: Record<string, string> = {};
-  if (userGeminiKey?.trim()) {
-    headers["X-Oxide-AI-Key"] = userGeminiKey.trim();
+  const cleanKey = (userGeminiKey || "").replace(/[\r\n\t]/g, "").trim();
+  if (cleanKey) {
+    headers["X-Oxide-AI-Key"] = cleanKey;
   }
   const raw = await fetchJsonWithTimeout<Record<string, unknown>>(
-    buildEdgeUrl("/api/ai/insight"),
+    apiUrl("/api/ai/insight"),
     {
       method: "POST",
       headers,
@@ -525,12 +671,15 @@ export async function fetchOnDemandAiBrief(
     },
     25_000
   );
+  const citationsRaw = Array.isArray(raw.citations) ? raw.citations : [];
   return {
     headline: typeof raw.headline === "string" ? raw.headline : undefined,
-    summary: typeof (raw.executive_summary ?? raw.summary) === "string"
-      ? String(raw.executive_summary ?? raw.summary)
-      : undefined,
+    summary:
+      typeof (raw.executive_summary ?? raw.summary) === "string"
+        ? String(raw.executive_summary ?? raw.summary)
+        : undefined,
     stance_badge: typeof raw.stance_badge === "string" ? raw.stance_badge : undefined,
+    stance_tone: typeof raw.stance_tone === "string" ? raw.stance_tone : undefined,
     bullets: Array.isArray(raw.key_drivers)
       ? raw.key_drivers.map(String)
       : Array.isArray(raw.bullets)
@@ -538,6 +687,12 @@ export async function fetchOnDemandAiBrief(
       : [],
     risks: Array.isArray(raw.risk_watchpoints) ? raw.risk_watchpoints.map(String) : [],
     action_plan: typeof raw.action_plan === "string" ? raw.action_plan : undefined,
+    citations: citationsRaw
+      .map((c) => {
+        const obj = c as Record<string, unknown>;
+        return { label: String(obj?.label || ""), value: String(obj?.value || "") };
+      })
+      .filter((c) => c.label && c.value),
     model: typeof raw.model === "string" ? raw.model : undefined,
     error: typeof raw.error === "string" ? raw.error : undefined,
   };

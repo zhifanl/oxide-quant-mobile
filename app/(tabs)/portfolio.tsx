@@ -1,6 +1,9 @@
-import { useRouter } from "expo-router";
-import { useMemo, useState } from "react";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useEffect, useMemo, useState } from "react";
 import {
+  Alert,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -9,423 +12,493 @@ import {
   TextInput,
   View,
 } from "react-native";
-import {
-  AllocationDonut,
-  type AllocationSlice,
-} from "../../src/components/AllocationDonut";
+import { AllocationDonut } from "../../src/components/AllocationDonut";
 import { IconPlus, IconTrash } from "../../src/components/Icons";
 import { useApp } from "../../src/store/AppContext";
 import { RADII } from "../../src/theme/tokens";
 import {
   fmtCompactUsd,
+  fmtDateShort,
   fmtPct,
   fmtPrice,
   fmtSignedUsd,
   fmtUsd,
 } from "../../src/utils/format";
-
-interface AggregatedPosition {
-  symbol: string;
-  shares: number;
-  avgCost: number;
-  costBasis: number;
-  livePrice: number;
-  marketValue: number;
-  unrealizedPnl: number;
-  unrealizedPct: number;
-  dayChangeUsd: number;
-}
+import { hapticImpact, hapticNotify, hapticSelect } from "../../src/utils/haptics";
+import { aggregatePortfolioLots } from "../../src/utils/portfolioMath";
 
 export default function PortfolioScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ add?: string; symbol?: string }>();
   const {
     palette,
+    lang,
     t,
     lots,
-    addHoldingLot,
-    removeHoldingLot,
     watchlistQuotes,
     pulseLoading,
     refreshPulse,
-    activeSymbol,
+    addHoldingLot,
+    removeHoldingLot,
     setActiveSymbol,
+    activeSymbol,
   } = useApp();
 
   const [formOpen, setFormOpen] = useState(false);
   const [sym, setSym] = useState(activeSymbol || "");
-  const [side, setSide] = useState<"buy" | "sell">("buy");
   const [shares, setShares] = useState("");
   const [cost, setCost] = useState("");
+  const [tradeDate, setTradeDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [side, setSide] = useState<"buy" | "sell" | "drip">("buy");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [showAllLots, setShowAllLots] = useState(false);
 
-  const { positions, totalValue, totalCost, totalUnrealized, totalDayUsd, slices } = useMemo(() => {
-    const map = new Map<string, { shares: number; costBasis: number }>();
-    // Chronological ACB/average-cost aggregation
-    const ordered = [...lots].reverse();
-    for (const lot of ordered) {
-      const key = lot.symbol.toUpperCase();
-      const cur = map.get(key) || { shares: 0, costBasis: 0 };
-      if (lot.side === "sell") {
-        const avg = cur.shares > 0 ? cur.costBasis / cur.shares : 0;
-        const sold = Math.min(cur.shares, lot.shares);
-        cur.shares = Math.max(0, cur.shares - sold);
-        cur.costBasis = Math.max(0, cur.costBasis - avg * sold);
-      } else {
-        cur.shares += lot.shares;
-        cur.costBasis += lot.shares * lot.cost_per_share;
+  // Support deep-link / quick-add from Research tab (`+ Add Holding (SYM)`)
+  useEffect(() => {
+    if (params.add === "1") {
+      if (typeof params.symbol === "string" && params.symbol.trim()) {
+        setSym(params.symbol.trim().toUpperCase());
       }
-      map.set(key, cur);
+      setFormOpen(true);
+      setFormError(null);
     }
+  }, [params.add, params.symbol]);
 
-    const posList: AggregatedPosition[] = [];
-    for (const [symbol, acc] of map.entries()) {
-      if (acc.shares <= 0.00001) continue;
-      const q = watchlistQuotes[symbol];
-      const avgCost = acc.shares > 0 ? acc.costBasis / acc.shares : 0;
-      const livePrice = q?.last ?? avgCost;
-      const marketValue = acc.shares * livePrice;
-      const unrealizedPnl = marketValue - acc.costBasis;
-      const unrealizedPct = acc.costBasis > 0 ? (unrealizedPnl / acc.costBasis) * 100 : 0;
-      const dayPct = q?.change_pct ?? 0;
-      const prevClose = dayPct > -99 ? livePrice / (1 + dayPct / 100) : livePrice;
-      const dayChangeUsd = (livePrice - prevClose) * acc.shares;
-      posList.push({
-        symbol,
-        shares: acc.shares,
-        avgCost,
-        costBasis: acc.costBasis,
-        livePrice,
-        marketValue,
-        unrealizedPnl,
-        unrealizedPct,
-        dayChangeUsd,
-      });
-    }
-    posList.sort((a, b) => b.marketValue - a.marketValue);
-
-    const tVal = posList.reduce((s, p) => s + p.marketValue, 0);
-    const tCost = posList.reduce((s, p) => s + p.costBasis, 0);
-    const tUnr = tVal - tCost;
-    const tDay = posList.reduce((s, p) => s + p.dayChangeUsd, 0);
-    const sl: AllocationSlice[] = posList.map((p) => ({
-      symbol: p.symbol,
-      valueUsd: p.marketValue,
-      weightPct: tVal > 0 ? (p.marketValue / tVal) * 100 : 0,
-    }));
-
-    return {
-      positions: posList,
-      totalValue: tVal,
-      totalCost: tCost,
-      totalUnrealized: tUnr,
-      totalDayUsd: tDay,
-      slices: sl,
-    };
-  }, [lots, watchlistQuotes]);
-
-  const totalUnrealPct = totalCost > 0 ? (totalUnrealized / totalCost) * 100 : 0;
+  const summary = useMemo(
+    () => aggregatePortfolioLots(lots, watchlistQuotes),
+    [lots, watchlistQuotes]
+  );
 
   const handleSaveLot = async () => {
     const cleanSym = sym.trim().toUpperCase();
-    const sh = Number(shares);
+    const qty = Number(shares);
     const px = Number(cost);
-    if (!cleanSym || !Number.isFinite(sh) || sh <= 0 || !Number.isFinite(px) || px < 0) return;
+    if (!cleanSym || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(px) || px < 0) {
+      hapticNotify("error");
+      setFormError(t("portValidationError"));
+      return;
+    }
+    const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(tradeDate.trim())
+      ? tradeDate.trim()
+      : new Date().toISOString().slice(0, 10);
+
     await addHoldingLot({
       symbol: cleanSym,
       side,
-      shares: sh,
+      shares: qty,
       cost_per_share: px,
-      trade_date: new Date().toISOString().slice(0, 10),
+      trade_date: cleanDate,
     });
+    hapticNotify("success");
     setShares("");
     setCost("");
+    setFormError(null);
     setFormOpen(false);
   };
 
-  return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: palette.bgCanvas }}
-      contentContainerStyle={styles.body}
-      refreshControl={
-        <RefreshControl
-          refreshing={pulseLoading}
-          onRefresh={() => refreshPulse(true)}
-          tintColor={palette.accent}
-        />
+  const confirmDeleteLot = (id: string | number) => {
+    if (Platform.OS === "web") {
+      if (typeof window !== "undefined" && window.confirm(t("portDeleteConfirmMsg"))) {
+        removeHoldingLot(id).catch(() => {});
       }
-    >
-      <View style={styles.topRow}>
-        <View>
-          <Text style={[styles.h1, { color: palette.textPrimary }]}>{t("portTitle")}</Text>
-          <Text style={[styles.sub, { color: palette.textSecondary }]}>{t("portSubtitle")}</Text>
-        </View>
-        <Pressable
-          onPress={() => {
-            setSym(activeSymbol || "");
-            setFormOpen((v) => !v);
-          }}
-          style={[styles.addBtn, { backgroundColor: palette.accent }]}
-        >
-          <IconPlus size={15} color={palette.accentText} />
-          <Text style={{ color: palette.accentText, fontSize: 12.5, fontWeight: "700" }}>
-            {t("portAddLot")}
-          </Text>
-        </Pressable>
-      </View>
+      return;
+    }
+    Alert.alert(t("portDeleteConfirmTitle"), t("portDeleteConfirmMsg"), [
+      { text: t("portCancel"), style: "cancel" },
+      {
+        text: t("portDeleteConfirmBtn"),
+        style: "destructive",
+        onPress: () => {
+          hapticImpact("medium");
+          removeHoldingLot(id).catch(() => {});
+        },
+      },
+    ]);
+  };
 
-      {/* Collapsible Add Lot Card */}
-      {formOpen ? (
+  const sideLabel = (s: "buy" | "sell" | "drip") =>
+    s === "sell" ? t("portSideSell") : s === "drip" ? t("portSideDrip") : t("portSideBuy");
+
+  const visibleLots = showAllLots ? lots : lots.slice(0, 8);
+
+  return (
+    <KeyboardAvoidingView
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      style={{ flex: 1, backgroundColor: palette.bgCanvas }}
+    >
+      <ScrollView
+        style={{ flex: 1, backgroundColor: palette.bgCanvas }}
+        contentContainerStyle={styles.body}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        refreshControl={
+          <RefreshControl
+            refreshing={pulseLoading}
+            onRefresh={() => refreshPulse(true)}
+            tintColor={palette.accent}
+          />
+        }
+      >
+        {/* Header */}
+        <View style={styles.headRow}>
+          <View style={{ flex: 1, paddingRight: 10 }}>
+            <Text style={[styles.h1, { color: palette.textPrimary }]}>{t("portTitle")}</Text>
+            <Text style={[styles.sub, { color: palette.textSecondary }]}>{t("portSubtitle")}</Text>
+          </View>
+          <Pressable
+            onPress={() => {
+              hapticSelect();
+              if (!formOpen && activeSymbol) setSym(activeSymbol);
+              setFormOpen((v) => !v);
+              setFormError(null);
+            }}
+            style={[styles.addBtn, { backgroundColor: palette.accent }]}
+          >
+            <IconPlus size={14} color={palette.accentText} />
+            <Text style={{ color: palette.accentText, fontSize: 12.5, fontWeight: "700" }}>
+              {t("portAddLot")}
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* Record Lot Form (2 Clean Rows + Date & DRIP Support) */}
+        {formOpen ? (
+          <View
+            style={[
+              styles.card,
+              { backgroundColor: palette.bgSurface, borderColor: palette.accent },
+            ]}
+          >
+            <View style={styles.sideRow}>
+              {(["buy", "sell", "drip"] as const).map((s) => {
+                const active = side === s;
+                return (
+                  <Pressable
+                    key={s}
+                    onPress={() => {
+                      hapticSelect();
+                      setSide(s);
+                    }}
+                    style={[
+                      styles.sideBtn,
+                      {
+                        backgroundColor: active ? palette.accentSoft : palette.bgElevated,
+                        borderColor: active ? palette.accent : palette.borderSubtle,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: active ? palette.accent : palette.textSecondary,
+                        fontWeight: "700",
+                        fontSize: 12.5,
+                      }}
+                    >
+                      {sideLabel(s)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <View style={styles.inputRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.inputLbl, { color: palette.textMuted }]}>
+                  {t("portSymbol")}
+                </Text>
+                <TextInput
+                  value={sym}
+                  onChangeText={(txt) => {
+                    setSym(txt);
+                    if (formError) setFormError(null);
+                  }}
+                  placeholder="NVDA"
+                  placeholderTextColor={palette.textMuted}
+                  autoCapitalize="characters"
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.textPrimary,
+                      backgroundColor: palette.bgElevated,
+                      borderColor: palette.borderSubtle,
+                    },
+                  ]}
+                />
+              </View>
+              <View style={{ flex: 1.2 }}>
+                <Text style={[styles.inputLbl, { color: palette.textMuted }]}>
+                  {t("portTradeDate")}
+                </Text>
+                <TextInput
+                  value={tradeDate}
+                  onChangeText={setTradeDate}
+                  placeholder="2026-12-30"
+                  placeholderTextColor={palette.textMuted}
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.textPrimary,
+                      backgroundColor: palette.bgElevated,
+                      borderColor: palette.borderSubtle,
+                    },
+                  ]}
+                />
+              </View>
+            </View>
+
+            <View style={styles.inputRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.inputLbl, { color: palette.textMuted }]}>
+                  {t("portShares")}
+                </Text>
+                <TextInput
+                  value={shares}
+                  onChangeText={(txt) => {
+                    setShares(txt);
+                    if (formError) setFormError(null);
+                  }}
+                  placeholder="10"
+                  placeholderTextColor={palette.textMuted}
+                  keyboardType="decimal-pad"
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.textPrimary,
+                      backgroundColor: palette.bgElevated,
+                      borderColor: palette.borderSubtle,
+                    },
+                  ]}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.inputLbl, { color: palette.textMuted }]}>
+                  {t("portAvgCost")}
+                </Text>
+                <TextInput
+                  value={cost}
+                  onChangeText={(txt) => {
+                    setCost(txt);
+                    if (formError) setFormError(null);
+                  }}
+                  placeholder="135.00"
+                  placeholderTextColor={palette.textMuted}
+                  keyboardType="decimal-pad"
+                  style={[
+                    styles.input,
+                    {
+                      color: palette.textPrimary,
+                      backgroundColor: palette.bgElevated,
+                      borderColor: palette.borderSubtle,
+                    },
+                  ]}
+                />
+              </View>
+            </View>
+
+            {formError ? (
+              <Text style={{ color: palette.negative, fontSize: 12, marginTop: 8 }}>
+                {formError}
+              </Text>
+            ) : null}
+
+            <View style={styles.formActions}>
+              <Pressable
+                onPress={() => setFormOpen(false)}
+                style={[styles.cancelBtn, { borderColor: palette.borderSubtle }]}
+              >
+                <Text style={{ color: palette.textSecondary, fontWeight: "600", fontSize: 13 }}>
+                  {t("portCancel")}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={handleSaveLot}
+                style={[styles.saveBtn, { backgroundColor: palette.accent }]}
+              >
+                <Text style={{ color: palette.accentText, fontWeight: "700", fontSize: 13 }}>
+                  {t("portSaveLot")}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
+        {/* Summary KPI Card (Value, Cost Basis, Unrealized P&L, Session Move) */}
         <View
           style={[
             styles.card,
-            { backgroundColor: palette.bgSurface, borderColor: palette.accent },
+            { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
           ]}
         >
-          <View style={styles.sideRow}>
-            {(["buy", "sell"] as const).map((s) => {
-              const active = side === s;
-              return (
-                <Pressable
-                  key={s}
-                  onPress={() => setSide(s)}
-                  style={[
-                    styles.sideBtn,
-                    {
-                      backgroundColor: active ? palette.accentSoft : palette.bgElevated,
-                      borderColor: active ? palette.accent : palette.borderSubtle,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      color: active ? palette.accent : palette.textSecondary,
-                      fontWeight: "700",
-                      fontSize: 12.5,
-                    }}
-                  >
-                    {s === "buy" ? t("portSideBuy") : t("portSideSell")}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          <Text style={[styles.kpiMainLbl, { color: palette.textSecondary }]}>
+            {t("portTotalValue")}
+          </Text>
+          <Text style={[styles.kpiMainVal, { color: palette.textPrimary }]}>
+            {fmtUsd(summary.totalValue)}
+          </Text>
 
-          <View style={styles.inputRow}>
-            <TextInput
-              value={sym}
-              onChangeText={setSym}
-              placeholder={t("portSymbol")}
-              placeholderTextColor={palette.textMuted}
-              autoCapitalize="characters"
-              style={[
-                styles.input,
-                {
-                  flex: 1,
-                  backgroundColor: palette.bgElevated,
-                  borderColor: palette.borderSubtle,
-                  color: palette.textPrimary,
-                },
-              ]}
-            />
-            <TextInput
-              value={shares}
-              onChangeText={setShares}
-              placeholder={t("portShares")}
-              placeholderTextColor={palette.textMuted}
-              keyboardType="decimal-pad"
-              style={[
-                styles.input,
-                {
-                  flex: 1,
-                  backgroundColor: palette.bgElevated,
-                  borderColor: palette.borderSubtle,
-                  color: palette.textPrimary,
-                },
-              ]}
-            />
-            <TextInput
-              value={cost}
-              onChangeText={setCost}
-              placeholder={t("portAvgCost")}
-              placeholderTextColor={palette.textMuted}
-              keyboardType="decimal-pad"
-              style={[
-                styles.input,
-                {
-                  flex: 1,
-                  backgroundColor: palette.bgElevated,
-                  borderColor: palette.borderSubtle,
-                  color: palette.textPrimary,
-                },
-              ]}
-            />
-          </View>
-
-          <View style={styles.formActions}>
-            <Pressable
-              onPress={() => setFormOpen(false)}
-              style={[styles.cancelBtn, { borderColor: palette.borderSubtle }]}
-            >
-              <Text style={{ color: palette.textSecondary, fontWeight: "600", fontSize: 13 }}>
-                {t("portCancel")}
+          <View style={styles.kpiRow}>
+            <View style={[styles.kpiMini, { backgroundColor: palette.bgElevated }]}>
+              <Text style={[styles.kpiMiniLbl, { color: palette.textMuted }]}>
+                {t("portCostBasis")}
               </Text>
-            </Pressable>
-            <Pressable
-              onPress={handleSaveLot}
-              style={[styles.saveBtn, { backgroundColor: palette.accent }]}
-            >
-              <Text style={{ color: palette.accentText, fontWeight: "700", fontSize: 13 }}>
-                {t("portSaveLot")}
+              <Text style={[styles.kpiMiniVal, { color: palette.textPrimary }]}>
+                {fmtUsd(summary.totalCost)}
               </Text>
-            </Pressable>
+            </View>
+
+            <View style={[styles.kpiMini, { backgroundColor: palette.bgElevated }]}>
+              <Text style={[styles.kpiMiniLbl, { color: palette.textMuted }]}>
+                {t("portDayChange")}
+              </Text>
+              <Text
+                style={[
+                  styles.kpiMiniVal,
+                  {
+                    color:
+                      summary.totalDayChange >= 0 ? palette.positive : palette.negative,
+                  },
+                ]}
+              >
+                {fmtSignedUsd(summary.totalDayChange)}
+              </Text>
+            </View>
           </View>
-        </View>
-      ) : null}
 
-      {/* Summary KPI Card */}
-      <View
-        style={[
-          styles.card,
-          { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
-        ]}
-      >
-        <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>
-          {t("portTotalValue")}
-        </Text>
-        <Text style={[styles.bigValue, { color: palette.textPrimary }]}>
-          {fmtUsd(totalValue)}
-        </Text>
-
-        <View style={styles.kpiRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>
+          <View
+            style={[
+              styles.kpiMini,
+              { backgroundColor: palette.bgElevated, marginTop: 8 },
+            ]}
+          >
+            <Text style={[styles.kpiMiniLbl, { color: palette.textMuted }]}>
               {t("portUnrealized")}
             </Text>
             <Text
               style={[
-                styles.kpiVal,
-                { color: totalUnrealized >= 0 ? palette.positive : palette.negative },
+                styles.kpiMiniVal,
+                {
+                  color:
+                    summary.totalUnrealized >= 0 ? palette.positive : palette.negative,
+                },
               ]}
             >
-              {fmtSignedUsd(totalUnrealized)} ({fmtPct(totalUnrealPct)})
+              {fmtSignedUsd(summary.totalUnrealized)} ({fmtPct(summary.totalUnrealizedPct)})
             </Text>
           </View>
-          <View style={{ alignItems: "flex-end" }}>
-            <Text style={[styles.kpiLabel, { color: palette.textMuted }]}>
-              {t("portDayChange")}
+        </View>
+
+        {summary.positions.length === 0 ? (
+          <View
+            style={[
+              styles.card,
+              {
+                backgroundColor: palette.bgSurface,
+                borderColor: palette.borderSubtle,
+                alignItems: "center",
+                paddingVertical: 28,
+              },
+            ]}
+          >
+            <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
+              {t("portEmptyTitle")}
             </Text>
             <Text
+              style={{
+                color: palette.textSecondary,
+                fontSize: 13,
+                textAlign: "center",
+                marginTop: 6,
+                lineHeight: 19,
+              }}
+            >
+              {t("portEmptySub")}
+            </Text>
+          </View>
+        ) : (
+          <>
+            {/* Native SVG Asset Allocation Donut */}
+            <View
               style={[
-                styles.kpiVal,
-                { color: totalDayUsd >= 0 ? palette.positive : palette.negative },
+                styles.card,
+                { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
               ]}
             >
-              {fmtSignedUsd(totalDayUsd)}
-            </Text>
-          </View>
-        </View>
-      </View>
+              <Text style={[styles.cardTitle, { color: palette.textPrimary, marginBottom: 12 }]}>
+                {t("portAllocation")}
+              </Text>
+              <AllocationDonut
+                slices={summary.positions.map((p) => ({
+                  label: p.symbol,
+                  value: p.marketValue,
+                }))}
+                centerTitle={fmtCompactUsd(summary.totalValue)}
+                centerLabel={`${summary.positions.length} ${t("portAssetsCount")}`}
+                otherLabel={t("portOtherSlice")}
+                palette={palette}
+              />
+            </View>
 
-      {positions.length === 0 ? (
-        <View
-          style={[
-            styles.card,
-            {
-              backgroundColor: palette.bgSurface,
-              borderColor: palette.borderSubtle,
-              alignItems: "center",
-              paddingVertical: 28,
-            },
-          ]}
-        >
-          <Text style={[styles.cardTitle, { color: palette.textPrimary }]}>
-            {t("portEmptyTitle")}
-          </Text>
-          <Text
-            style={{
-              color: palette.textSecondary,
-              fontSize: 13,
-              textAlign: "center",
-              marginTop: 6,
-              lineHeight: 19,
-            }}
-          >
-            {t("portEmptySub")}
-          </Text>
-        </View>
-      ) : (
-        <>
-          {/* Allocation Donut */}
-          <View
-            style={[
-              styles.card,
-              { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
-            ]}
-          >
-            <Text style={[styles.cardTitle, { color: palette.textPrimary, marginBottom: 14 }]}>
-              {t("portAllocation")}
-            </Text>
-            <AllocationDonut
-              slices={slices}
-              centerLabel={`${positions.length} Assets`}
-              centerValue={fmtCompactUsd(totalValue)}
-              palette={palette}
-            />
-          </View>
+            {/* Open Holdings List */}
+            <View
+              style={[
+                styles.card,
+                { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
+              ]}
+            >
+              <Text style={[styles.cardTitle, { color: palette.textPrimary, marginBottom: 6 }]}>
+                {t("portHoldings")}
+              </Text>
+              {summary.positions.map((pos, idx) => {
+                const up = pos.unrealizedPnl >= 0;
+                return (
+                  <Pressable
+                    key={pos.symbol}
+                    onPress={() => {
+                      hapticSelect();
+                      setActiveSymbol(pos.symbol);
+                      router.push("/(tabs)/research");
+                    }}
+                    style={[
+                      styles.holdingRow,
+                      idx > 0 && {
+                        borderTopWidth: StyleSheet.hairlineWidth,
+                        borderTopColor: palette.borderSubtle,
+                      },
+                    ]}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.holdSym, { color: palette.textPrimary }]}>
+                        {pos.symbol}
+                      </Text>
+                      <Text style={{ color: palette.textSecondary, fontSize: 12, marginTop: 1 }}>
+                        {pos.shares.toFixed(pos.shares % 1 === 0 ? 0 : 3)} {t("portSharesAbbr")} ·{" "}
+                        {t("portAvgAbbr")} {fmtPrice(pos.avgCost)}
+                      </Text>
+                    </View>
+                    <View style={{ alignItems: "flex-end" }}>
+                      <Text style={[styles.holdVal, { color: palette.textPrimary }]}>
+                        {fmtUsd(pos.marketValue)}
+                      </Text>
+                      <Text
+                        style={{
+                          color: up ? palette.positive : palette.negative,
+                          fontSize: 12,
+                          fontWeight: "600",
+                          fontVariant: ["tabular-nums"],
+                        }}
+                      >
+                        {fmtSignedUsd(pos.unrealizedPnl)} ({fmtPct(pos.unrealizedPct, 1)})
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </>
+        )}
 
-          {/* Holdings List */}
-          <View
-            style={[
-              styles.card,
-              { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
-            ]}
-          >
-            <Text style={[styles.cardTitle, { color: palette.textPrimary, marginBottom: 8 }]}>
-              {t("portHoldings")}
-            </Text>
-            {positions.map((p, idx) => {
-              const up = p.unrealizedPnl >= 0;
-              return (
-                <Pressable
-                  key={p.symbol}
-                  onPress={() => {
-                    setActiveSymbol(p.symbol);
-                    router.push("/(tabs)/research");
-                  }}
-                  style={[
-                    styles.holdRow,
-                    idx > 0 && {
-                      borderTopWidth: StyleSheet.hairlineWidth,
-                      borderTopColor: palette.borderSubtle,
-                    },
-                  ]}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.holdSym, { color: palette.textPrimary }]}>
-                      {p.symbol}
-                    </Text>
-                    <Text style={[styles.holdSub, { color: palette.textSecondary }]}>
-                      {p.shares.toFixed(p.shares % 1 === 0 ? 0 : 2)} sh · Avg {fmtPrice(p.avgCost)}
-                    </Text>
-                  </View>
-                  <View style={{ alignItems: "flex-end" }}>
-                    <Text style={[styles.holdVal, { color: palette.textPrimary }]}>
-                      {fmtUsd(p.marketValue)}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.holdPnl,
-                        { color: up ? palette.positive : palette.negative },
-                      ]}
-                    >
-                      {fmtSignedUsd(p.unrealizedPnl)} ({fmtPct(p.unrealizedPct)})
-                    </Text>
-                  </View>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          {/* Compact Recent Tax Lots for Easy Cleanup */}
+        {/* Recorded Lots Ledger — ALWAYS rendered when lots exist (even for closed/sell-first positions) */}
+        {lots.length > 0 ? (
           <View
             style={[
               styles.card,
@@ -433,11 +506,11 @@ export default function PortfolioScreen() {
             ]}
           >
             <Text style={[styles.cardTitle, { color: palette.textPrimary, marginBottom: 6 }]}>
-              Recent Recorded Lots ({lots.length})
+              {t("portRecentLots")} ({lots.length})
             </Text>
-            {lots.slice(0, 8).map((lot, idx) => (
+            {visibleLots.map((lot, idx) => (
               <View
-                key={String(lot.id)}
+                key={String(lot.id || idx)}
                 style={[
                   styles.lotRow,
                   idx > 0 && {
@@ -448,23 +521,47 @@ export default function PortfolioScreen() {
               >
                 <View style={{ flex: 1 }}>
                   <Text style={{ color: palette.textPrimary, fontSize: 13, fontWeight: "600" }}>
-                    {lot.side.toUpperCase()} {lot.symbol} · {lot.shares} @ {fmtPrice(lot.cost_per_share)}
+                    {sideLabel(lot.side)} · {lot.symbol} × {lot.shares}
                   </Text>
-                  <Text style={{ color: palette.textMuted, fontSize: 11 }}>{lot.trade_date}</Text>
+                  <Text style={{ color: palette.textMuted, fontSize: 11.5 }}>
+                    {fmtPrice(lot.cost_per_share)} · {fmtDateShort(lot.trade_date, lang)}
+                  </Text>
                 </View>
-                <Pressable onPress={() => removeHoldingLot(lot.id)} style={{ padding: 6 }}>
-                  <IconTrash size={15} color={palette.textMuted} />
-                </Pressable>
+                {lot.id != null ? (
+                  <Pressable
+                    onPress={() => confirmDeleteLot(lot.id!)}
+                    hitSlop={10}
+                    accessibilityRole="button"
+                    accessibilityLabel={t("portDeleteConfirmBtn")}
+                    style={styles.trashBtn}
+                  >
+                    <IconTrash size={15} color={palette.textMuted} />
+                  </Pressable>
+                ) : null}
               </View>
             ))}
-          </View>
-        </>
-      )}
 
-      <Text style={[styles.footnote, { color: palette.textMuted }]}>
-        {t("portQuoteNote")}
-      </Text>
-    </ScrollView>
+            {lots.length > 8 ? (
+              <Pressable
+                onPress={() => {
+                  hapticSelect();
+                  setShowAllLots((v) => !v);
+                }}
+                style={[styles.expandBtn, { borderColor: palette.borderSubtle }]}
+              >
+                <Text style={{ color: palette.accent, fontSize: 12.5, fontWeight: "600" }}>
+                  {showAllLots ? t("portShowFewerLots") : `${t("portShowAllLots")} (${lots.length})`}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+
+        <Text style={[styles.footnote, { color: palette.textMuted }]}>
+          {t("portQuoteNote")}
+        </Text>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -474,7 +571,7 @@ const styles = StyleSheet.create({
     gap: 14,
     paddingBottom: 32,
   },
-  topRow: {
+  headRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -492,7 +589,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    paddingHorizontal: 13,
+    paddingHorizontal: 12,
     paddingVertical: 9,
     borderRadius: RADII.pill,
   },
@@ -505,33 +602,10 @@ const styles = StyleSheet.create({
     fontSize: 15.5,
     fontWeight: "700",
   },
-  kpiLabel: {
-    fontSize: 11.5,
-    fontWeight: "600",
-  },
-  bigValue: {
-    fontSize: 30,
-    fontWeight: "700",
-    letterSpacing: -0.8,
-    marginTop: 4,
-    fontVariant: ["tabular-nums"],
-  },
-  kpiRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginTop: 14,
-    gap: 10,
-  },
-  kpiVal: {
-    fontSize: 13.5,
-    fontWeight: "700",
-    marginTop: 3,
-    fontVariant: ["tabular-nums"],
-  },
   sideRow: {
     flexDirection: "row",
     gap: 8,
-    marginBottom: 10,
+    marginBottom: 12,
   },
   sideBtn: {
     flex: 1,
@@ -542,19 +616,25 @@ const styles = StyleSheet.create({
   },
   inputRow: {
     flexDirection: "row",
-    gap: 8,
+    gap: 10,
+    marginTop: 8,
+  },
+  inputLbl: {
+    fontSize: 11,
+    fontWeight: "600",
+    marginBottom: 4,
   },
   input: {
-    borderRadius: RADII.md,
     borderWidth: 1,
+    borderRadius: RADII.sm,
     paddingHorizontal: 10,
     paddingVertical: 9,
-    fontSize: 13.5,
+    fontSize: 14,
   },
   formActions: {
     flexDirection: "row",
-    gap: 8,
-    marginTop: 12,
+    gap: 10,
+    marginTop: 14,
   },
   cancelBtn: {
     flex: 1,
@@ -564,39 +644,71 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   saveBtn: {
-    flex: 1.5,
+    flex: 1.4,
     paddingVertical: 10,
     borderRadius: RADII.md,
     alignItems: "center",
   },
-  holdRow: {
+  kpiMainLbl: {
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  kpiMainVal: {
+    fontSize: 30,
+    fontWeight: "700",
+    letterSpacing: -0.8,
+    marginTop: 2,
+    fontVariant: ["tabular-nums"],
+  },
+  kpiRow: {
+    flexDirection: "row",
+    gap: 10,
+    marginTop: 14,
+  },
+  kpiMini: {
+    flex: 1,
+    borderRadius: RADII.md,
+    padding: 11,
+  },
+  kpiMiniLbl: {
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  kpiMiniVal: {
+    fontSize: 14,
+    fontWeight: "700",
+    marginTop: 3,
+    fontVariant: ["tabular-nums"],
+  },
+  holdingRow: {
     flexDirection: "row",
     alignItems: "center",
     paddingVertical: 11,
+    gap: 10,
   },
   holdSym: {
     fontSize: 15,
     fontWeight: "700",
-  },
-  holdSub: {
-    fontSize: 12,
-    marginTop: 2,
   },
   holdVal: {
     fontSize: 14.5,
     fontWeight: "700",
     fontVariant: ["tabular-nums"],
   },
-  holdPnl: {
-    fontSize: 12,
-    fontWeight: "600",
-    marginTop: 2,
-    fontVariant: ["tabular-nums"],
-  },
   lotRow: {
     flexDirection: "row",
     alignItems: "center",
-    paddingVertical: 8,
+    paddingVertical: 9,
+  },
+  trashBtn: {
+    padding: 8,
+  },
+  expandBtn: {
+    marginTop: 10,
+    paddingVertical: 9,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    alignItems: "center",
   },
   footnote: {
     fontSize: 11,

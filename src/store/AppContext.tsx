@@ -1,39 +1,55 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { Session, User } from "@supabase/supabase-js";
 import * as SecureStore from "expo-secure-store";
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { STORAGE_KEYS } from "../config/env";
 import { type LangCode, type TranslationKey, tr } from "../i18n/translations";
 import {
+  type CandleBar,
+  MarketApiError,
   type MarketPulseResponse,
   type PsychologyAnalysisReport,
   type SectorTrendsResponse,
   type WatchlistQuote,
   analyzeTradingPsychology,
+  clearMarketCache,
+  fetchCandles,
   fetchLiveUniverse,
   fetchMarketPulse,
   fetchSectorTrends,
   fetchWatchlistQuotes,
+  lockInviteSessionServer,
+  setActiveInviteToken,
+  setInviteExpiredHandler,
   verifyInviteCodeServer,
 } from "../services/apiClient";
-import type { ParsedTradeFill } from "../services/brokerCsv";
+import { type ParsedTradeFill, buildDedupeHash } from "../services/brokerCsv";
 import {
   type HoldingLot,
   clearAllCloudAccountData,
+  clearSyncedTradesCloud,
   deleteHoldingLotCloud,
   pullCloudUserState,
   pushHoldingLotCloud,
   pushSyncedTradesCloud,
   pushWatchlistCloud,
   supabase,
+  updateTradeEmotionCloud,
 } from "../services/supabase";
 import { DARK_PALETTE, LIGHT_PALETTE, type ThemeMode, type ThemePalette } from "../theme/tokens";
+
+const INVITE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30-day invite session TTL matching server cookie
+const KEYCHAIN_OPTS: SecureStore.SecureStoreOptions = {
+  keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+};
 
 interface AppContextValue {
   ready: boolean;
   inviteUnlocked: boolean;
-  unlockWithInvite: (code: string) => Promise<{ ok: boolean; error?: string }>;
+  unlockWithInvite: (
+    code: string
+  ) => Promise<{ ok: boolean; error?: string; retryAfterSec?: number }>;
   lockInviteGate: () => Promise<void>;
 
   themeMode: ThemeMode;
@@ -48,9 +64,9 @@ interface AppContextValue {
   user: User | null;
   displayName: string;
   syncingCloud: boolean;
-  syncCloudNow: () => Promise<void>;
+  syncCloudNow: () => Promise<{ ok: boolean; error?: string }>;
   signOut: () => Promise<void>;
-  wipeAccountData: () => Promise<void>;
+  wipeAccountData: () => Promise<{ ok: boolean; error?: string }>;
 
   geminiKey: string;
   saveGeminiKey: (key: string) => Promise<void>;
@@ -60,6 +76,7 @@ interface AppContextValue {
 
   watchlist: string[];
   watchlistQuotes: Record<string, WatchlistQuote>;
+  equityMarketStatus: string | null;
   addWatchlistSymbol: (sym: string) => Promise<void>;
   removeWatchlistSymbol: (sym: string) => Promise<void>;
   toggleWatchlistSymbol: (sym: string) => Promise<void>;
@@ -73,16 +90,23 @@ interface AppContextValue {
   lots: HoldingLot[];
   addHoldingLot: (lot: Omit<HoldingLot, "id">) => Promise<void>;
   removeHoldingLot: (id: string | number) => Promise<void>;
+  syncTradesToPortfolio: () => Promise<number>;
 
   syncedTrades: ParsedTradeFill[];
   costBasisMethod: "acb" | "fifo";
   setCostBasisMethod: (m: "acb" | "fifo") => void;
   coachReport: PsychologyAnalysisReport | null;
   coachLoading: boolean;
+  coachEnriching: boolean;
   coachError: string | null;
   appendImportedTrades: (newTrades: ParsedTradeFill[]) => Promise<void>;
-  runCoachAudit: (tradesOverride?: ParsedTradeFill[], methodOverride?: "acb" | "fifo") => Promise<void>;
-  clearLocalTrades: () => Promise<void>;
+  auditPortfolioLotsAsTrades: () => Promise<void>;
+  updateTradeEmotion: (dedupeHash: string, emotion: string | null) => Promise<void>;
+  runCoachAudit: (
+    tradesOverride?: ParsedTradeFill[],
+    methodOverride?: "acb" | "fifo"
+  ) => Promise<void>;
+  clearSyncedTrades: () => Promise<void>;
 
   accountSheetOpen: boolean;
   setAccountSheetOpen: (open: boolean) => void;
@@ -97,14 +121,14 @@ async function saveSecureValue(key: string, val: string): Promise<void> {
     await AsyncStorage.setItem(key, val);
     return;
   }
-  await SecureStore.setItemAsync(key, val);
+  await SecureStore.setItemAsync(key, val, KEYCHAIN_OPTS);
 }
 
 async function readSecureValue(key: string): Promise<string | null> {
   if (Platform.OS === "web") {
     return AsyncStorage.getItem(key);
   }
-  return SecureStore.getItemAsync(key);
+  return SecureStore.getItemAsync(key, KEYCHAIN_OPTS);
 }
 
 async function deleteSecureValue(key: string): Promise<void> {
@@ -112,7 +136,22 @@ async function deleteSecureValue(key: string): Promise<void> {
     await AsyncStorage.removeItem(key);
     return;
   }
-  await SecureStore.deleteItemAsync(key).catch(() => {});
+  await SecureStore.deleteItemAsync(key, KEYCHAIN_OPTS).catch(() => {});
+}
+
+function isInviteTokenFresh(raw: string | null): boolean {
+  if (!raw) return false;
+  if (raw === "1") return true; // Seamless upgrade for existing unlocked devices
+  const ts = Number(raw);
+  return Number.isFinite(ts) && ts > 0 && Date.now() - ts < INVITE_TTL_MS;
+}
+
+export function formatLocalizedApiError(err: unknown, lang: LangCode): string {
+  if (err instanceof MarketApiError) {
+    if (err.code === "rate_limited") return tr(lang, "errRateLimited");
+    if (err.code === "invalid_response") return tr(lang, "errInvalidResponse");
+  }
+  return tr(lang, "errRequestFailed");
 }
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
@@ -129,6 +168,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [activeSymbol, setActiveSymbolState] = useState("SPY");
   const [watchlist, setWatchlist] = useState<string[]>([]);
   const [watchlistQuotes, setWatchlistQuotes] = useState<Record<string, WatchlistQuote>>({});
+  const [equityMarketStatus, setEquityMarketStatus] = useState<string | null>(null);
 
   const [marketPulse, setMarketPulse] = useState<MarketPulseResponse | null>(null);
   const [sectorTrends, setSectorTrends] = useState<SectorTrendsResponse | null>(null);
@@ -140,11 +180,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [costBasisMethod, setCostBasisMethodState] = useState<"acb" | "fifo">("acb");
   const [coachReport, setCoachReport] = useState<PsychologyAnalysisReport | null>(null);
   const [coachLoading, setCoachLoading] = useState(false);
+  const [coachEnriching, setCoachEnriching] = useState(false);
   const [coachError, setCoachError] = useState<string | null>(null);
 
   const [accountSheetOpen, setAccountSheetOpen] = useState(false);
   const [searchModalOpen, setSearchModalOpen] = useState(false);
 
+  const coachReqSeqRef = useRef(0);
+  const hasSavedWatchlistRef = useRef(false);
   const user = session?.user ?? null;
   const palette = themeMode === "light" ? LIGHT_PALETTE : DARK_PALETTE;
   const t = useCallback((key: TranslationKey) => tr(lang, key), [lang]);
@@ -167,7 +210,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const saveGeminiKey = useCallback(async (key: string) => {
-    const clean = key.trim();
+    const clean = key.replace(/[\r\n\t]/g, "").trim();
     setGeminiKey(clean);
     if (clean) {
       await saveSecureValue(STORAGE_KEYS.GEMINI_BYOK, clean);
@@ -176,23 +219,71 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const loadDefaultUniverseWatchlist = useCallback(async (): Promise<string[]> => {
+    try {
+      const uni = await fetchLiveUniverse();
+      return (uni.default_watchlist || uni.instruments.slice(0, 8).map((i) => i.symbol)).slice(0, 8);
+    } catch {
+      return [];
+    }
+  }, []);
+
+  /**
+   * Runs the full behavioral psychology audit with live historical OHLCV bar enrichment
+   * (`market_series`) in bounded batches of 4, matching OxideQuant Web parity so
+   * FOMO RSI(14), MAE/MFE Capture, +30D Panic Regret, and Zero-Churn Hold are exact.
+   */
   const runCoachAudit = useCallback(
     async (tradesOverride?: ParsedTradeFill[], methodOverride?: "acb" | "fifo") => {
       const targetTrades = tradesOverride ?? syncedTrades;
       const method = methodOverride ?? costBasisMethod;
+      const reqId = ++coachReqSeqRef.current;
+
       if (targetTrades.length === 0) {
         setCoachReport(null);
         setCoachError(null);
+        setCoachLoading(false);
+        setCoachEnriching(false);
         return;
       }
+
       setCoachLoading(true);
       setCoachError(null);
+      setCoachEnriching(true);
+
       try {
+        // Fetch historical candles for up to 24 unique non-dividend symbols in batches of 4
+        const uniqueSyms = Array.from(
+          new Set(
+            targetTrades
+              .filter((f) => f.side !== "dividend" && f.symbol)
+              .map((f) => f.symbol.trim().toUpperCase())
+          )
+        ).slice(0, 24);
+
+        const marketSeries: Record<string, CandleBar[]> = {};
+        const BATCH = 4;
+        for (let i = 0; i < uniqueSyms.length; i += BATCH) {
+          if (reqId !== coachReqSeqRef.current) return;
+          const slice = uniqueSyms.slice(i, i + BATCH);
+          const settled = await Promise.all(
+            slice.map((sym) => fetchCandles(sym, "1d", 2000).catch(() => ({ symbol: sym, candles: [] })))
+          );
+          for (const item of settled) {
+            if (item.candles.length >= 10) {
+              marketSeries[item.symbol] = item.candles;
+            }
+          }
+        }
+
+        if (reqId !== coachReqSeqRef.current) return;
+        setCoachEnriching(false);
+
         const rep = await analyzeTradingPsychology({
           fills: targetTrades.map((f, idx) => ({
-            id: f.dedup_hash || `fill_${idx}`,
+            id: f.dedupe_hash || `fill_${idx}`,
             broker: f.broker || "Broker",
-            account_label: f.account || "Personal",
+            account_label: f.account_label || "Personal",
             symbol: f.symbol,
             side: f.side,
             quantity: f.quantity,
@@ -200,19 +291,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             fee: f.fee,
             currency: f.currency || "USD",
             executed_at: f.executed_at,
-            emotion_tag: f.emotion_tag || "Calm / Planned",
-            notes: "",
+            emotion_tag: f.emotion_tag,
+            notes: f.notes || "",
           })),
           lot_method: method,
+          market_series: marketSeries,
         });
+
+        if (reqId !== coachReqSeqRef.current) return;
         setCoachReport(rep);
       } catch (err) {
-        setCoachError(err instanceof Error ? err.message : String(err));
+        if (reqId !== coachReqSeqRef.current) return;
+        setCoachError(formatLocalizedApiError(err, lang));
       } finally {
-        setCoachLoading(false);
+        if (reqId === coachReqSeqRef.current) {
+          setCoachLoading(false);
+          setCoachEnriching(false);
+        }
       }
     },
-    [syncedTrades, costBasisMethod]
+    [syncedTrades, costBasisMethod, lang]
   );
 
   const setCostBasisMethod = useCallback(
@@ -237,55 +335,80 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setMarketPulse(pulseRes);
         if (trendsRes) setSectorTrends(trendsRes);
 
-        const quoteSyms = Array.from(
-          new Set([...watchlist, ...lots.map((l) => l.symbol)])
+        const wlSyms = watchlist.slice(0, 25);
+        const lotOnlySyms = Array.from(
+          new Set(lots.map((l) => l.symbol.trim().toUpperCase()).filter((s) => !wlSyms.includes(s)))
         ).slice(0, 25);
-        if (quoteSyms.length > 0) {
-          const qRes = await fetchWatchlistQuotes(quoteSyms, true, force);
-          setWatchlistQuotes((prev) => ({ ...prev, ...qRes.quotes }));
+
+        const [wlQ, lotQ] = await Promise.all([
+          wlSyms.length > 0 ? fetchWatchlistQuotes(wlSyms, true, force).catch(() => null) : null,
+          lotOnlySyms.length > 0 ? fetchWatchlistQuotes(lotOnlySyms, false, force).catch(() => null) : null,
+        ]);
+
+        if (wlQ?.market_status) {
+          setEquityMarketStatus(wlQ.market_status);
+        }
+        if (wlQ || lotQ) {
+          setWatchlistQuotes((prev) => ({
+            ...prev,
+            ...(wlQ?.quotes || {}),
+            ...(lotQ?.quotes || {}),
+          }));
         }
       } catch (err) {
-        setPulseError(err instanceof Error ? err.message : String(err));
+        setPulseError(formatLocalizedApiError(err, lang));
       } finally {
         setPulseLoading(false);
       }
     },
-    [watchlist, lots]
+    [watchlist, lots, lang]
   );
 
-  const syncCloudNow = useCallback(async () => {
-    if (!user) return;
+  const syncCloudNow = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!user) return { ok: false };
     setSyncingCloud(true);
     try {
       const cloud = await pullCloudUserState(user);
-      if (cloud.displayName) setDisplayName(cloud.displayName);
-      if (cloud.watchlist.length > 0) {
-        setWatchlist(cloud.watchlist);
-        AsyncStorage.setItem(STORAGE_KEYS.WATCHLIST, JSON.stringify(cloud.watchlist)).catch(() => {});
+      setDisplayName(cloud.displayName);
+
+      if (cloud.watchlist !== null) {
+        if (cloud.watchlist.length > 0) {
+          setWatchlist(cloud.watchlist);
+          await AsyncStorage.setItem(STORAGE_KEYS.WATCHLIST, JSON.stringify(cloud.watchlist));
+        }
       }
-      if (cloud.lots.length > 0) {
+      if (cloud.lots !== null) {
         setLots(cloud.lots);
-        AsyncStorage.setItem(STORAGE_KEYS.HOLDINGS_LOTS, JSON.stringify(cloud.lots)).catch(() => {});
+        await AsyncStorage.setItem(STORAGE_KEYS.HOLDINGS_LOTS, JSON.stringify(cloud.lots));
       }
-      if (cloud.trades.length > 0) {
+      if (cloud.trades !== null) {
         setSyncedTrades(cloud.trades);
-        AsyncStorage.setItem(STORAGE_KEYS.SYNCED_TRADES, JSON.stringify(cloud.trades)).catch(() => {});
-        runCoachAudit(cloud.trades, costBasisMethod).catch(() => {});
+        await AsyncStorage.setItem(STORAGE_KEYS.SYNCED_TRADES, JSON.stringify(cloud.trades));
+        if (cloud.trades.length > 0 && inviteUnlocked) {
+          runCoachAudit(cloud.trades, costBasisMethod).catch(() => {});
+        } else if (cloud.trades.length === 0) {
+          setCoachReport(null);
+        }
       }
-    } catch {
-      // Preserve local device state cleanly on transient network issues
+      if (cloud.errors.length > 0) {
+        return { ok: false, error: cloud.errors[0] };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : "Sync failed" };
     } finally {
       setSyncingCloud(false);
     }
-  }, [user, costBasisMethod, runCoachAudit]);
+  }, [user, costBasisMethod, inviteUnlocked, runCoachAudit]);
 
-  // Bootstrap persisted settings, invite lock state, dynamic live watchlist, and auth listener
+  // Bootstrap persisted preferences, invite session TTL, dynamic live watchlist, and auth listener
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
         const [
           savedInvite,
+          savedInviteToken,
           savedTheme,
           savedLang,
           savedSym,
@@ -296,6 +419,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           sessRes,
         ] = await Promise.all([
           readSecureValue(STORAGE_KEYS.INVITE_UNLOCKED),
+          readSecureValue(STORAGE_KEYS.INVITE_TOKEN),
           AsyncStorage.getItem(STORAGE_KEYS.THEME_MODE),
           AsyncStorage.getItem(STORAGE_KEYS.LANGUAGE),
           AsyncStorage.getItem(STORAGE_KEYS.ACTIVE_SYMBOL),
@@ -307,7 +431,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ]);
 
         if (!alive) return;
-        if (savedInvite === "1") setInviteUnlocked(true);
+        if (savedInviteToken) setActiveInviteToken(savedInviteToken);
+        if (isInviteTokenFresh(savedInvite)) setInviteUnlocked(true);
         if (savedTheme === "light" || savedTheme === "dark") setThemeModeState(savedTheme);
         if (savedLang === "en" || savedLang === "zh") setLangState(savedLang);
         if (savedSym) setActiveSymbolState(savedSym);
@@ -318,21 +443,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (savedWl) {
           try {
             const parsed = JSON.parse(savedWl);
-            if (Array.isArray(parsed)) initialWl = parsed;
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              initialWl = parsed;
+              hasSavedWatchlistRef.current = true;
+            }
           } catch {}
-        }
-        if (initialWl.length === 0) {
-          // Discover initial watchlist dynamically from live Edge universe (zero hardcoded picks)
-          try {
-            const uni = await fetchLiveUniverse();
-            initialWl = (uni.default_watchlist || uni.instruments.slice(0, 8).map((i) => i.symbol)).slice(
-              0,
-              8
-            );
-            if (initialWl[0] && !savedSym) setActiveSymbolState(initialWl[0]);
-          } catch {
-            initialWl = [];
-          }
         }
         if (alive && initialWl.length > 0) setWatchlist(initialWl);
 
@@ -345,7 +460,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (savedTrades) {
           try {
             const parsedTrades = JSON.parse(savedTrades);
-            if (Array.isArray(parsedTrades) && alive) setSyncedTrades(parsedTrades);
+            if (Array.isArray(parsedTrades) && alive) {
+              // Normalize legacy cached fields cleanly on upgrade
+              const migrated: ParsedTradeFill[] = parsedTrades.map((row: Record<string, unknown>) => ({
+                dedupe_hash: String(row.dedupe_hash ?? row.dedup_hash ?? ""),
+                broker: String(row.broker ?? "Broker"),
+                account_label: String(row.account_label ?? row.account ?? "Personal"),
+                symbol: String(row.symbol ?? "").toUpperCase(),
+                side:
+                  row.side === "sell" || row.side === "dividend" ? row.side : "buy",
+                quantity: Number(row.quantity) || 0,
+                price: Number(row.price) || 0,
+                fee: Number(row.fee) || 0,
+                currency: String(row.currency ?? "USD"),
+                executed_at: String(row.executed_at ?? ""),
+                emotion_tag: typeof row.emotion_tag === "string" && row.emotion_tag ? row.emotion_tag : null,
+                notes: String(row.notes ?? ""),
+              }));
+              setSyncedTrades(migrated);
+            }
           } catch {}
         }
       } finally {
@@ -360,14 +493,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       alive = false;
       authSub.subscription.unsubscribe();
     };
-  }, []);
+  }, [loadDefaultUniverseWatchlist]);
 
-  // Sync from Supabase whenever a user signs in
+  // Sync from cloud whenever a user signs in
   useEffect(() => {
     if (ready && user) {
       syncCloudNow().catch(() => {});
     }
   }, [ready, user?.id]);
+
+  // Populate dynamic live default watchlist ONLY after invite gate is unlocked (avoids pre-unlock 401 on /api/intel)
+  useEffect(() => {
+    if (!ready || !inviteUnlocked || watchlist.length > 0 || hasSavedWatchlistRef.current) {
+      return;
+    }
+    let alive = true;
+    loadDefaultUniverseWatchlist()
+      .then((defaults) => {
+        if (!alive || defaults.length === 0) return;
+        setWatchlist(defaults);
+        setActiveSymbolState((cur) => (cur === "SPY" ? defaults[0] : cur));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [ready, inviteUnlocked, watchlist.length, loadDefaultUniverseWatchlist]);
 
   // Fetch initial Pulse & Watchlist quotes once unlocked
   useEffect(() => {
@@ -376,14 +527,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [ready, inviteUnlocked, watchlist.length]);
 
-  // Refresh watchlist quotes whenever watchlist or lots symbols change
+  // Fetch watchlist & portfolio lot quotes independently (never starving holdings past 25)
   useEffect(() => {
     if (!ready || !inviteUnlocked) return;
-    const syms = Array.from(new Set([...watchlist, ...lots.map((l) => l.symbol)])).slice(0, 25);
-    if (syms.length === 0) return;
-    fetchWatchlistQuotes(syms, true, false)
-      .then((res) => setWatchlistQuotes((prev) => ({ ...prev, ...res.quotes })))
-      .catch(() => {});
+    const wlSyms = watchlist.slice(0, 25);
+    const lotSyms = Array.from(
+      new Set(lots.map((l) => l.symbol.trim().toUpperCase()).filter((s) => !wlSyms.includes(s)))
+    ).slice(0, 25);
+
+    if (wlSyms.length > 0) {
+      fetchWatchlistQuotes(wlSyms, true, false)
+        .then((res) => {
+          if (res.market_status) setEquityMarketStatus(res.market_status);
+          setWatchlistQuotes((prev) => ({ ...prev, ...res.quotes }));
+        })
+        .catch(() => {});
+    }
+    if (lotSyms.length > 0) {
+      fetchWatchlistQuotes(lotSyms, false, false)
+        .then((res) => setWatchlistQuotes((prev) => ({ ...prev, ...res.quotes })))
+        .catch(() => {});
+    }
   }, [ready, inviteUnlocked, watchlist, lots]);
 
   // Auto-run read-first Coach audit when synced trades load
@@ -397,17 +561,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const res = await verifyInviteCodeServer(code);
     if (res.unlocked) {
       setInviteUnlocked(true);
-      await saveSecureValue(STORAGE_KEYS.INVITE_UNLOCKED, "1");
+      await saveSecureValue(STORAGE_KEYS.INVITE_UNLOCKED, String(Date.now()));
+      if (res.inviteToken) {
+        setActiveInviteToken(res.inviteToken);
+        await saveSecureValue(STORAGE_KEYS.INVITE_TOKEN, res.inviteToken);
+      }
       return { ok: true };
     }
-    return { ok: false, error: res.error || "invalid_invite_code" };
+    return {
+      ok: false,
+      error: res.error || "invalid_invite_code",
+      retryAfterSec: res.retryAfterSec,
+    };
   }, []);
 
   const lockInviteGate = useCallback(async () => {
+    coachReqSeqRef.current += 1;
     setInviteUnlocked(false);
     setAccountSheetOpen(false);
-    await deleteSecureValue(STORAGE_KEYS.INVITE_UNLOCKED);
+    setActiveInviteToken(null);
+    clearMarketCache();
+    await Promise.all([
+      deleteSecureValue(STORAGE_KEYS.INVITE_UNLOCKED),
+      deleteSecureValue(STORAGE_KEYS.INVITE_TOKEN),
+      lockInviteSessionServer(),
+    ]);
   }, []);
+
+  useEffect(() => {
+    setInviteExpiredHandler(() => {
+      lockInviteGate().catch(() => {});
+    });
+    return () => setInviteExpiredHandler(null);
+  }, [lockInviteGate]);
 
   const addWatchlistSymbol = useCallback(
     async (sym: string) => {
@@ -471,8 +657,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const appendImportedTrades = useCallback(
     async (newTrades: ParsedTradeFill[]) => {
       if (newTrades.length === 0) return;
-      const existingSet = new Set(syncedTrades.map((x) => x.dedup_hash));
-      const unique = newTrades.filter((x) => !existingSet.has(x.dedup_hash));
+      const existingSet = new Set(syncedTrades.map((x) => x.dedupe_hash));
+      const unique = newTrades.filter((x) => !existingSet.has(x.dedupe_hash));
       const merged = [...unique, ...syncedTrades].sort((a, b) =>
         b.executed_at.localeCompare(a.executed_at)
       );
@@ -486,33 +672,154 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [syncedTrades, user, costBasisMethod, runCoachAudit]
   );
 
-  const clearLocalTrades = useCallback(async () => {
+  const syncTradesToPortfolio = useCallback(async (): Promise<number> => {
+    const existingSig = new Set(
+      lots.map(
+        (l) =>
+          `${l.symbol}|${l.side}|${Number(l.shares).toFixed(4)}|${Number(l.cost_per_share).toFixed(2)}|${l.trade_date.slice(0, 10)}`
+      )
+    );
+    const toAdd: Array<Omit<HoldingLot, "id">> = [];
+    for (const f of syncedTrades) {
+      if (f.side === "dividend") continue;
+      const dt = f.executed_at.slice(0, 10);
+      const sig = `${f.symbol}|${f.side}|${f.quantity.toFixed(4)}|${f.price.toFixed(2)}|${dt}`;
+      if (existingSig.has(sig)) continue;
+      existingSig.add(sig);
+      toAdd.push({
+        symbol: f.symbol,
+        side: f.side,
+        shares: f.quantity,
+        cost_per_share: f.price,
+        trade_date: dt,
+        account_label: f.account_label || f.broker || "Synced",
+        notes: `${f.broker} import`.slice(0, 240),
+      });
+    }
+    if (toAdd.length === 0) return 0;
+
+    const created: HoldingLot[] = [];
+    for (const item of toAdd.slice(0, 150)) {
+      let saved: HoldingLot = { ...item, id: `local_${Date.now()}_${created.length}` };
+      if (user) {
+        const cloudSaved = await pushHoldingLotCloud(user, item).catch(() => null);
+        if (cloudSaved) saved = cloudSaved;
+      }
+      created.push(saved);
+    }
+    const next = [...created, ...lots];
+    setLots(next);
+    await AsyncStorage.setItem(STORAGE_KEYS.HOLDINGS_LOTS, JSON.stringify(next));
+    return created.length;
+  }, [syncedTrades, lots, user]);
+
+  const auditPortfolioLotsAsTrades = useCallback(async () => {
+    if (lots.length === 0) return;
+    const occ = new Map<string, number>();
+    const converted: ParsedTradeFill[] = lots.map((l) => {
+      const base: Omit<ParsedTradeFill, "dedupe_hash"> = {
+        broker: "Portfolio Ledger",
+        account_label: l.account_label || "Core",
+        symbol: l.symbol.toUpperCase(),
+        side: l.side === "sell" ? "sell" : "buy",
+        quantity: l.shares,
+        price: l.cost_per_share,
+        fee: 0,
+        currency: "USD",
+        executed_at: `${l.trade_date.slice(0, 10)}T16:00:00Z`,
+        emotion_tag: null,
+        notes: l.notes || "",
+      };
+      const k = `${base.symbol}|${base.side}|${base.executed_at}|${base.quantity}`;
+      const ord = occ.get(k) || 0;
+      occ.set(k, ord + 1);
+      return { ...base, dedupe_hash: buildDedupeHash(base, ord) };
+    });
+    await appendImportedTrades(converted);
+  }, [lots, appendImportedTrades]);
+
+  const updateTradeEmotion = useCallback(
+    async (dedupeHash: string, emotion: string | null) => {
+      const next = syncedTrades.map((f) =>
+        f.dedupe_hash === dedupeHash ? { ...f, emotion_tag: emotion } : f
+      );
+      setSyncedTrades(next);
+      await AsyncStorage.setItem(STORAGE_KEYS.SYNCED_TRADES, JSON.stringify(next));
+      if (user) {
+        updateTradeEmotionCloud(user, dedupeHash, emotion).catch(() => {});
+      }
+      runCoachAudit(next, costBasisMethod).catch(() => {});
+    },
+    [syncedTrades, user, costBasisMethod, runCoachAudit]
+  );
+
+  const clearSyncedTrades = useCallback(async () => {
     setSyncedTrades([]);
     setCoachReport(null);
     await AsyncStorage.removeItem(STORAGE_KEYS.SYNCED_TRADES);
-  }, []);
+    if (user) {
+      await clearSyncedTradesCloud(user).catch(() => {});
+    }
+  }, [user]);
 
+  /**
+   * Sign out cleanly with strict cross-account local isolation so a subsequent
+   * account on a shared device never sees or uploads the prior user's records.
+   */
   const signOut = useCallback(async () => {
+    coachReqSeqRef.current += 1;
+    hasSavedWatchlistRef.current = false;
     await supabase.auth.signOut({ scope: "local" });
+    clearMarketCache();
     setSession(null);
     setDisplayName("");
-  }, []);
-
-  const wipeAccountData = useCallback(async () => {
-    if (user) {
-      await clearAllCloudAccountData(user).catch(() => {});
-    }
     setLots([]);
     setSyncedTrades([]);
     setCoachReport(null);
+    setCoachError(null);
+    await Promise.all([
+      AsyncStorage.removeItem(STORAGE_KEYS.HOLDINGS_LOTS),
+      AsyncStorage.removeItem(STORAGE_KEYS.SYNCED_TRADES),
+      AsyncStorage.removeItem(STORAGE_KEYS.WATCHLIST),
+    ]);
+    if (inviteUnlocked) {
+      const defaults = await loadDefaultUniverseWatchlist();
+      setWatchlist(defaults);
+    } else {
+      setWatchlist([]);
+    }
+  }, [inviteUnlocked, loadDefaultUniverseWatchlist]);
+
+  const wipeAccountData = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    coachReqSeqRef.current += 1;
+    hasSavedWatchlistRef.current = false;
+    let cloudErr: string | undefined;
+    if (user) {
+      const res = await clearAllCloudAccountData(user).catch((e) => ({
+        errors: [e instanceof Error ? e.message : "Cloud delete failed"],
+      }));
+      if (res.errors.length > 0) cloudErr = res.errors[0];
+    }
+    clearMarketCache();
+    setLots([]);
+    setSyncedTrades([]);
+    setCoachReport(null);
+    setDisplayName("");
+    setGeminiKey("");
     await Promise.all([
       AsyncStorage.removeItem(STORAGE_KEYS.HOLDINGS_LOTS),
       AsyncStorage.removeItem(STORAGE_KEYS.SYNCED_TRADES),
       AsyncStorage.removeItem(STORAGE_KEYS.WATCHLIST),
       deleteSecureValue(STORAGE_KEYS.GEMINI_BYOK),
     ]);
-    setGeminiKey("");
-  }, [user]);
+    if (inviteUnlocked) {
+      const defaults = await loadDefaultUniverseWatchlist();
+      setWatchlist(defaults);
+    } else {
+      setWatchlist([]);
+    }
+    return cloudErr ? { ok: false, error: cloudErr } : { ok: true };
+  }, [user, inviteUnlocked, loadDefaultUniverseWatchlist]);
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -539,6 +846,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setActiveSymbol,
       watchlist,
       watchlistQuotes,
+      equityMarketStatus,
       addWatchlistSymbol,
       removeWatchlistSymbol,
       toggleWatchlistSymbol,
@@ -550,15 +858,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       lots,
       addHoldingLot,
       removeHoldingLot,
+      syncTradesToPortfolio,
       syncedTrades,
       costBasisMethod,
       setCostBasisMethod,
       coachReport,
       coachLoading,
+      coachEnriching,
       coachError,
       appendImportedTrades,
+      auditPortfolioLotsAsTrades,
+      updateTradeEmotion,
       runCoachAudit,
-      clearLocalTrades,
+      clearSyncedTrades,
       accountSheetOpen,
       setAccountSheetOpen,
       searchModalOpen,
@@ -588,6 +900,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setActiveSymbol,
       watchlist,
       watchlistQuotes,
+      equityMarketStatus,
       addWatchlistSymbol,
       removeWatchlistSymbol,
       toggleWatchlistSymbol,
@@ -599,15 +912,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       lots,
       addHoldingLot,
       removeHoldingLot,
+      syncTradesToPortfolio,
       syncedTrades,
       costBasisMethod,
       setCostBasisMethod,
       coachReport,
       coachLoading,
+      coachEnriching,
       coachError,
       appendImportedTrades,
+      auditPortfolioLotsAsTrades,
+      updateTradeEmotion,
       runCoachAudit,
-      clearLocalTrades,
+      clearSyncedTrades,
       accountSheetOpen,
       searchModalOpen,
     ]
