@@ -1,6 +1,8 @@
 import { useRouter } from "expo-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AppState,
+  type AppStateStatus,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -26,11 +28,13 @@ export default function PulseScreen() {
     t,
     watchlist,
     watchlistQuotes,
+    equityMarketStatus,
     marketPulse,
     sectorTrends,
     pulseLoading,
     pulseError,
     refreshPulse,
+    refreshWatchlistLive,
     setActiveSymbol,
     setAccountSheetOpen,
   } = useApp();
@@ -38,6 +42,52 @@ export default function PulseScreen() {
   const [horizon, setHorizon] = useState<HorizonKey>("1d");
   const [scope, setScope] = useState<SectorScope>("all");
   const [showAllSectors, setShowAllSectors] = useState(false);
+  const appActiveRef = useRef<boolean>(AppState.currentState === "active");
+
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const statusRaw = (equityMarketStatus || marketPulse?.market_status || "").toUpperCase();
+    const hasCrypto = watchlist.some((s) => /-USD$/i.test(s));
+    const delayMs =
+      statusRaw === "REG_MKT" || statusRaw === "OPEN"
+        ? 15_000
+        : statusRaw.includes("PRE") || statusRaw.includes("POST") || statusRaw.includes("AFTER")
+        ? 30_000
+        : statusRaw === "CLOSED" && !hasCrypto
+        ? null
+        : 30_000;
+
+    const schedule = () => {
+      if (stopped || !appActiveRef.current || delayMs == null) return;
+      timer = setTimeout(async () => {
+        timer = null;
+        if (stopped || !appActiveRef.current) return;
+        await refreshWatchlistLive();
+        schedule();
+      }, delayMs);
+    };
+
+    const sub = AppState.addEventListener("change", (next: AppStateStatus) => {
+      const nowActive = next === "active";
+      if (nowActive === appActiveRef.current) return;
+      appActiveRef.current = nowActive;
+      if (nowActive) {
+        void refreshWatchlistLive();
+        schedule();
+      } else if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    });
+
+    schedule();
+    return () => {
+      stopped = true;
+      sub.remove();
+      if (timer) clearTimeout(timer);
+    };
+  }, [equityMarketStatus, marketPulse?.market_status, watchlist, refreshWatchlistLive]);
 
   const openTicker = (symbol: string) => {
     hapticSelect();

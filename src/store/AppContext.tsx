@@ -86,6 +86,7 @@ interface AppContextValue {
   pulseLoading: boolean;
   pulseError: string | null;
   refreshPulse: (force?: boolean) => Promise<void>;
+  refreshWatchlistLive: () => Promise<void>;
 
   lots: HoldingLot[];
   addHoldingLot: (lot: Omit<HoldingLot, "id">) => Promise<void>;
@@ -363,6 +364,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     },
     [watchlist, lots, lang]
   );
+
+  const refreshWatchlistLive = useCallback(async () => {
+    const wlSyms = watchlist.slice(0, 25);
+    if (!wlSyms.length) return;
+    try {
+      const wlQ = await fetchWatchlistQuotes(wlSyms, false, true);
+      if (wlQ?.market_status) {
+        setEquityMarketStatus(wlQ.market_status);
+      }
+      if (wlQ?.quotes) {
+        setWatchlistQuotes((prev) => {
+          const merged: Record<string, WatchlistQuote> = { ...prev };
+          for (const [sym, q] of Object.entries(wlQ.quotes)) {
+            const old = prev[sym];
+            merged[sym] = {
+              ...(old || {}),
+              ...q,
+              sparkline: q.sparkline?.length ? q.sparkline : old?.sparkline,
+            };
+          }
+          return merged;
+        });
+      }
+    } catch {
+      // Non-fatal background tick
+    }
+  }, [watchlist]);
 
   const syncCloudNow = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
     if (!user) return { ok: false };
@@ -855,6 +883,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       pulseLoading,
       pulseError,
       refreshPulse,
+      refreshWatchlistLive,
       lots,
       addHoldingLot,
       removeHoldingLot,
@@ -909,6 +938,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       pulseLoading,
       pulseError,
       refreshPulse,
+      refreshWatchlistLive,
       lots,
       addHoldingLot,
       removeHoldingLot,
