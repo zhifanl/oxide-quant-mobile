@@ -10,6 +10,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { EntityAvatar, InstitutionAvatar } from "../../src/components/EntityAvatar";
 import { FinancialsBars } from "../../src/components/FinancialsBars";
 import { IconPin, IconResearch, IconSpark } from "../../src/components/Icons";
 import { InteractiveChart } from "../../src/components/InteractiveChart";
@@ -335,24 +336,33 @@ export default function ResearchScreen() {
     >
       {/* Ticker Header */}
       <View style={styles.tickerTop}>
-        <View style={{ flex: 1, paddingRight: 8 }}>
-          <View style={styles.symLine}>
-            <Text style={[styles.symTitle, { color: palette.textPrimary }]}>{activeSymbol}</Text>
-            {f?.sector || dossier?.universe ? (
-              <Text
-                style={[
-                  styles.sectorTag,
-                  { color: palette.accent, backgroundColor: palette.accentSoft },
-                ]}
-                numberOfLines={1}
-              >
-                {f?.sector || dossier?.universe}
+        <View style={styles.tickerIdentity}>
+          <EntityAvatar
+            symbol={activeSymbol}
+            sector={f?.sector || dossier?.universe}
+            size={40}
+          />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <View style={styles.symLine}>
+              <Text style={[styles.symTitle, { color: palette.textPrimary }]} numberOfLines={1}>
+                {activeSymbol}
               </Text>
-            ) : null}
+              {f?.sector || dossier?.universe ? (
+                <Text
+                  style={[
+                    styles.sectorTag,
+                    { color: palette.accent, backgroundColor: palette.accentSoft },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {f?.sector || dossier?.universe}
+                </Text>
+              ) : null}
+            </View>
+            <Text style={[styles.companyName, { color: palette.textSecondary }]} numberOfLines={1}>
+              {dossier?.name || f?.name || activeSymbol}
+            </Text>
           </View>
-          <Text style={[styles.companyName, { color: palette.textSecondary }]} numberOfLines={1}>
-            {dossier?.name || f?.name || activeSymbol}
-          </Text>
         </View>
 
         <View style={styles.headActions}>
@@ -1255,8 +1265,18 @@ export default function ResearchScreen() {
                   key={i}
                   style={[styles.listRow, { borderTopColor: palette.borderSubtle }]}
                 >
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: palette.textPrimary, fontSize: 13, fontWeight: "600" }}>
+                  <InstitutionAvatar
+                    institution={{
+                      name: r.firm || t("resDeskFallback"),
+                      categoryLabel: "bank",
+                    }}
+                    size={26}
+                  />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text
+                      style={{ color: palette.textPrimary, fontSize: 13, fontWeight: "600" }}
+                      numberOfLines={1}
+                    >
                       {r.firm || t("resDeskFallback")}
                     </Text>
                     <Text style={{ color: palette.textMuted, fontSize: 11.5 }}>
@@ -1471,6 +1491,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
+  },
+  tickerIdentity: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingRight: 4,
   },
   symLine: {
     flexDirection: "row",

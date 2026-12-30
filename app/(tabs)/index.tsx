@@ -10,6 +10,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { EntityAvatar } from "../../src/components/EntityAvatar";
 import { SkeletonBlock } from "../../src/components/SkeletonBlock";
 import { SparklineSvg } from "../../src/components/SparklineSvg";
 import { useApp } from "../../src/store/AppContext";
@@ -214,7 +215,7 @@ export default function PulseScreen() {
         {pulseLoading && !marketPulse ? (
           <>
             {[0, 1, 2, 3].map((n) => (
-              <SkeletonBlock key={n} width={122} height={74} palette={palette} />
+              <SkeletonBlock key={n} width={134} height={78} palette={palette} />
             ))}
           </>
         ) : (
@@ -223,21 +224,25 @@ export default function PulseScreen() {
               const rawPos = (b.change_pct ?? 0) >= 0;
               // For volatility indexes (VIX), a spike is risk-off (red)
               const tonePos = b.kind === "vol" ? !rawPos : rawPos;
+              const benchIconSym = b.inspect_symbol || b.symbol;
               return (
                 <Pressable
                   key={b.symbol}
-                  onPress={() => openTicker(b.inspect_symbol || b.symbol)}
+                  onPress={() => openTicker(benchIconSym)}
                   style={[
                     styles.benchPill,
                     { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
                   ]}
                 >
-                  <Text
-                    style={[styles.benchLabel, { color: palette.textSecondary }]}
-                    numberOfLines={1}
-                  >
-                    {b.label || b.name || b.symbol}
-                  </Text>
+                  <View style={styles.benchHeadRow}>
+                    <EntityAvatar symbol={benchIconSym} size={20} />
+                    <Text
+                      style={[styles.benchLabel, { color: palette.textSecondary }]}
+                      numberOfLines={1}
+                    >
+                      {b.label || b.name || b.symbol}
+                    </Text>
+                  </View>
                   <Text style={[styles.benchPrice, { color: palette.textPrimary }]}>
                     {fmtPrice(b.last, "")}
                   </Text>
@@ -260,9 +265,15 @@ export default function PulseScreen() {
                   { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
                 ]}
               >
-                <Text style={[styles.benchLabel, { color: palette.textSecondary }]}>
-                  {t("pulseYield10Y")}
-                </Text>
+                <View style={styles.benchHeadRow}>
+                  <EntityAvatar symbol="US10Y" size={20} />
+                  <Text
+                    style={[styles.benchLabel, { color: palette.textSecondary }]}
+                    numberOfLines={1}
+                  >
+                    {t("pulseYield10Y")}
+                  </Text>
+                </View>
                 <Text style={[styles.benchPrice, { color: palette.textPrimary }]}>
                   {y10.yield_pct.toFixed(2)}%
                 </Text>
@@ -341,9 +352,12 @@ export default function PulseScreen() {
                   },
                 ]}
               >
-                <View style={{ flex: 1, paddingRight: 8 }}>
+                <EntityAvatar symbol={sym} size={30} />
+                <View style={{ flex: 1, minWidth: 0, paddingRight: 4 }}>
                   <View style={styles.wlSymRow}>
-                    <Text style={[styles.wlSym, { color: palette.textPrimary }]}>{sym}</Text>
+                    <Text style={[styles.wlSym, { color: palette.textPrimary }]} numberOfLines={1}>
+                      {sym}
+                    </Text>
                     {earnDays != null ? (
                       <Text
                         style={[
@@ -374,7 +388,7 @@ export default function PulseScreen() {
                   </Text>
                 </View>
 
-                <SparklineSvg values={q?.sparkline} color={tone} />
+                <SparklineSvg values={q?.sparkline} width={58} color={tone} />
 
                 <View style={styles.wlPriceCol}>
                   <Text style={[styles.wlPrice, { color: palette.textPrimary }]}>
@@ -558,9 +572,15 @@ export default function PulseScreen() {
                         ]}
                       >
                         <View style={styles.tileTop}>
-                          <Text style={[styles.tileSym, { color: palette.textPrimary }]}>
-                            {s.symbol}
-                          </Text>
+                          <View style={styles.tileSymWrap}>
+                            <EntityAvatar symbol={s.symbol} sector="passive_etf" size={20} />
+                            <Text
+                              style={[styles.tileSym, { color: palette.textPrimary }]}
+                              numberOfLines={1}
+                            >
+                              {s.symbol}
+                            </Text>
+                          </View>
                           <Text
                             style={[
                               styles.tileMove,
@@ -654,19 +674,25 @@ const styles = StyleSheet.create({
     paddingRight: 4,
   },
   benchPill: {
-    width: 122,
+    width: 134,
     padding: 12,
     borderRadius: RADII.md,
     borderWidth: 1,
   },
+  benchHeadRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
   benchLabel: {
+    flex: 1,
     fontSize: 11,
     fontWeight: "600",
   },
   benchPrice: {
     fontSize: 15,
     fontWeight: "700",
-    marginTop: 4,
+    marginTop: 6,
     fontVariant: ["tabular-nums"],
   },
   benchChg: {
@@ -816,10 +842,19 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
+    gap: 4,
+  },
+  tileSymWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    flex: 1,
+    minWidth: 0,
   },
   tileSym: {
     fontSize: 13.5,
     fontWeight: "700",
+    flexShrink: 1,
   },
   tileMove: {
     fontSize: 12.5,

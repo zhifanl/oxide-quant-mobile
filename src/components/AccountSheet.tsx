@@ -23,6 +23,7 @@ import {
 import { useApp } from "../store/AppContext";
 import { RADII } from "../theme/tokens";
 import { hapticImpact, hapticNotify, hapticSelect } from "../utils/haptics";
+import { EntityAvatar } from "./EntityAvatar";
 import { IconClose, IconLock, IconRefresh, IconTrash } from "./Icons";
 
 export function AccountSheet() {
@@ -566,6 +567,7 @@ export function AccountSheet() {
                     { backgroundColor: palette.bgElevated, borderColor: palette.borderSubtle },
                   ]}
                 >
+                  <EntityAvatar symbol={sym} size={18} />
                   <Text style={{ color: palette.textPrimary, fontSize: 12.5, fontWeight: "600" }}>
                     {sym}
                   </Text>

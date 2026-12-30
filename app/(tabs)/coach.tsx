@@ -15,6 +15,7 @@ import {
   View,
 } from "react-native";
 import { DisciplineRing } from "../../src/components/DisciplineRing";
+import { EntityAvatar } from "../../src/components/EntityAvatar";
 import { IconRefresh, IconSpark, IconUpload } from "../../src/components/Icons";
 import { SkeletonBlock } from "../../src/components/SkeletonBlock";
 import { type AiBriefResponse, fetchOnDemandAiBrief } from "../../src/services/apiClient";
@@ -711,8 +712,12 @@ export default function CoachScreen() {
                     },
                   ]}
                 >
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ color: palette.textPrimary, fontSize: 13, fontWeight: "600" }}>
+                  <EntityAvatar symbol={f.symbol} size={22} />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text
+                      style={{ color: palette.textPrimary, fontSize: 13, fontWeight: "600" }}
+                      numberOfLines={1}
+                    >
                       {f.side === "sell"
                         ? t("portSideSell")
                         : f.side === "buy"
@@ -720,7 +725,7 @@ export default function CoachScreen() {
                         : "DIV"}{" "}
                       · {f.symbol} × {f.quantity}
                     </Text>
-                    <Text style={{ color: palette.textMuted, fontSize: 11 }}>
+                    <Text style={{ color: palette.textMuted, fontSize: 11 }} numberOfLines={1}>
                       {fmtDateShort(f.executed_at, lang)} · {f.account_label} · {fmtUsd(f.price)}
                     </Text>
                   </View>

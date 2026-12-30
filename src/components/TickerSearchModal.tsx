@@ -20,6 +20,7 @@ import {
 import { formatLocalizedApiError, useApp } from "../store/AppContext";
 import { RADII } from "../theme/tokens";
 import { hapticSelect } from "../utils/haptics";
+import { EntityAvatar } from "./EntityAvatar";
 import { IconClose, IconPin, IconResearch } from "./Icons";
 import { SkeletonBlock } from "./SkeletonBlock";
 
@@ -197,6 +198,33 @@ export function TickerSearchModal() {
               styles.listPad,
               { paddingBottom: Math.max(insets.bottom, 20) + 16 },
             ]}
+            ListHeaderComponent={
+              !query.trim() && watchlist.length > 0 ? (
+                <View style={styles.quickSection}>
+                  <Text style={[styles.quickTitle, { color: palette.textMuted }]}>
+                    {t("pulseWatchlist")}
+                  </Text>
+                  <View style={styles.quickWrap}>
+                    {watchlist.slice(0, 12).map((sym) => (
+                      <Pressable
+                        key={sym}
+                        onPress={() => handleSelect(sym)}
+                        style={({ pressed }) => [
+                          styles.quickChip,
+                          {
+                            backgroundColor: pressed ? palette.bgElevated : palette.bgSurface,
+                            borderColor: palette.borderSubtle,
+                          },
+                        ]}
+                      >
+                        <EntityAvatar symbol={sym} size={18} />
+                        <Text style={[styles.quickSym, { color: palette.textPrimary }]}>{sym}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+              ) : undefined
+            }
             ListEmptyComponent={
               <View style={styles.emptyBox}>
                 <Text style={{ color: palette.textMuted, fontSize: 13, textAlign: "center" }}>
@@ -217,9 +245,14 @@ export function TickerSearchModal() {
                     },
                   ]}
                 >
-                  <View style={{ flex: 1 }}>
+                  <EntityAvatar
+                    symbol={item.symbol}
+                    sector={item.sector || item.universe}
+                    size={30}
+                  />
+                  <View style={{ flex: 1, minWidth: 0 }}>
                     <View style={styles.symRow}>
-                      <Text style={[styles.sym, { color: palette.textPrimary }]}>
+                      <Text style={[styles.sym, { color: palette.textPrimary }]} numberOfLines={1}>
                         {item.symbol}
                       </Text>
                       {item.universe ? (
@@ -324,6 +357,36 @@ const styles = StyleSheet.create({
   listPad: {
     padding: 14,
     gap: 8,
+  },
+  quickSection: {
+    marginBottom: 6,
+    gap: 7,
+  },
+  quickTitle: {
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 0.4,
+    textTransform: "uppercase",
+    paddingHorizontal: 2,
+  },
+  quickWrap: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 7,
+  },
+  quickChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingLeft: 6,
+    paddingRight: 10,
+    paddingVertical: 5,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+  },
+  quickSym: {
+    fontSize: 12.5,
+    fontWeight: "700",
   },
   row: {
     flexDirection: "row",

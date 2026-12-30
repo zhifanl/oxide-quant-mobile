@@ -13,6 +13,7 @@ import {
   View,
 } from "react-native";
 import { AllocationDonut } from "../../src/components/AllocationDonut";
+import { EntityAvatar } from "../../src/components/EntityAvatar";
 import { IconPlus, IconTrash } from "../../src/components/Icons";
 import { useApp } from "../../src/store/AppContext";
 import { RADII } from "../../src/theme/tokens";
@@ -466,11 +467,18 @@ export default function PortfolioScreen() {
                       },
                     ]}
                   >
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.holdSym, { color: palette.textPrimary }]}>
+                    <EntityAvatar symbol={pos.symbol} size={30} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text
+                        style={[styles.holdSym, { color: palette.textPrimary }]}
+                        numberOfLines={1}
+                      >
                         {pos.symbol}
                       </Text>
-                      <Text style={{ color: palette.textSecondary, fontSize: 12, marginTop: 1 }}>
+                      <Text
+                        style={{ color: palette.textSecondary, fontSize: 12, marginTop: 1 }}
+                        numberOfLines={1}
+                      >
                         {pos.shares.toFixed(pos.shares % 1 === 0 ? 0 : 3)} {t("portSharesAbbr")} ·{" "}
                         {t("portAvgAbbr")} {fmtPrice(pos.avgCost)}
                       </Text>
@@ -519,11 +527,15 @@ export default function PortfolioScreen() {
                   },
                 ]}
               >
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: palette.textPrimary, fontSize: 13, fontWeight: "600" }}>
+                <EntityAvatar symbol={lot.symbol} size={22} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text
+                    style={{ color: palette.textPrimary, fontSize: 13, fontWeight: "600" }}
+                    numberOfLines={1}
+                  >
                     {sideLabel(lot.side)} · {lot.symbol} × {lot.shares}
                   </Text>
-                  <Text style={{ color: palette.textMuted, fontSize: 11.5 }}>
+                  <Text style={{ color: palette.textMuted, fontSize: 11.5 }} numberOfLines={1}>
                     {fmtPrice(lot.cost_per_share)} · {fmtDateShort(lot.trade_date, lang)}
                   </Text>
                 </View>
@@ -699,6 +711,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     paddingVertical: 9,
+    gap: 10,
   },
   trashBtn: {
     padding: 8,
