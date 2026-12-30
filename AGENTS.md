@@ -71,6 +71,7 @@ Both repositories share a single **`$0.00/mo` Cloudflare Edge + Supabase Postgre
 ## 4. Required Pre-Merge Verification Commands
 
 ```bash
+CI=1 npx expo install --check
 npm run typecheck
 npm test
 npm run review:agent

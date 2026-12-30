@@ -14,5 +14,18 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    ignore:
+      # Managed by Expo SDK compatibility matrix (`CI=1 npx expo install --check`).
+      # Independent Dependabot bumps break Expo Go & native iOS/Android ABI pins.
+      - dependency-name: "expo"
+      - dependency-name: "expo-*"
+      - dependency-name: "@expo/*"
+      - dependency-name: "react"
+      - dependency-name: "react-dom"
+      - dependency-name: "react-native"
+      - dependency-name: "react-native-*"
+      - dependency-name: "@react-native-async-storage/async-storage"
+      - dependency-name: "@types/react"
+      - dependency-name: "typescript"
     commit-message:
       prefix: "chore(npm)"
