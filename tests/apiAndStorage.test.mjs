@@ -211,6 +211,20 @@ test("live Edge API normalizers match Cloudflare Worker JSON contracts", () => {
   assert.equal(coach.biases[0].score, 85);
 });
 
+test("mobile liveTickerMath pauses polling when market is closed or for mutual funds", async () => {
+  const { isCryptoTicker, isMutualFundTicker, resolveMobilePollMs } = await import(
+    "../src/utils/liveTickerMath.ts"
+  );
+  assert.equal(isCryptoTicker("BTC-USD"), true);
+  assert.equal(isCryptoTicker("NVDA"), false);
+  assert.equal(isMutualFundTicker("FXAIX"), true);
+  assert.equal(isMutualFundTicker("AAPL"), false);
+  assert.equal(resolveMobilePollMs("NVDA", "REG_MKT"), 8_000);
+  assert.equal(resolveMobilePollMs("NVDA", "PRE_MKT"), 15_000);
+  assert.equal(resolveMobilePollMs("NVDA", "CLOSED"), null);
+  assert.equal(resolveMobilePollMs("FXAIX", "REG_MKT"), null);
+});
+
 test("source tree contains zero secret tokens or salted plaintext invite passphrases", () => {
   const SALTED_DIGEST = "13a8af6c056369992fd5739031970e1b8434eea02d64baa3a15a02022bfb4121";
   const roots = ["app", "src", "tests"];

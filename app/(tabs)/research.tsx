@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -26,14 +26,21 @@ import {
   fetchOnDemandAiBrief,
   fetchXbrlFinancials,
 } from "../../src/services/apiClient";
+import {
+  formatMobileTickClock,
+  isMutualFundTicker,
+  useLiveTicker,
+} from "../../src/hooks/useLiveTicker";
 import { formatLocalizedApiError, useApp } from "../../src/store/AppContext";
 import { RADII } from "../../src/theme/tokens";
 import {
+  fmtCompactCount,
   fmtCompactUsd,
   fmtDateShort,
   fmtMultiple,
   fmtPct,
   fmtPrice,
+  fmtSignedUsd,
 } from "../../src/utils/format";
 import { hapticSelect } from "../../src/utils/haptics";
 import { safeHttpsUrl } from "../../src/utils/network";
@@ -74,6 +81,13 @@ export default function ResearchScreen() {
   const [aiLoading, setAiLoading] = useState(false);
 
   const reqSeqRef = useRef(0);
+  const {
+    tick: liveTick,
+    direction: tickDirection,
+    paused: tickerPaused,
+    togglePaused: toggleTickerPaused,
+    refreshNow: refreshLiveTick,
+  } = useLiveTicker(activeSymbol);
 
   const loadSubTabData = useCallback(
     async (tab: ResearchSubTab, sym: string, force = false) => {
@@ -143,6 +157,7 @@ export default function ResearchScreen() {
   const handleRefresh = async () => {
     await Promise.all([
       loadDossier(true),
+      refreshLiveTick(),
       subTab !== "overview" ? loadSubTabData(subTab, activeSymbol, true) : Promise.resolve(),
     ]);
   };
@@ -204,6 +219,58 @@ export default function ResearchScreen() {
   const f = dossier?.fundamentals;
   const tg = dossier?.technical_guide;
   const pz = dossier?.price_zones;
+
+  const livePrice = liveTick?.last ?? dossier?.last_price ?? null;
+  const liveChange = liveTick?.change ?? null;
+  const liveChangePct = liveTick?.change_pct ?? dossier?.day_change_pct ?? null;
+  const liveStatusRaw = (liveTick?.market_status || "").toUpperCase();
+  const liveClock = formatMobileTickClock(liveTick?.last_time);
+  const liveDotColor = tickerPaused
+    ? palette.textMuted
+    : liveStatusRaw === "REG_MKT" || liveStatusRaw === "OPEN" || liveStatusRaw === "LIVE_24_7"
+    ? palette.positive
+    : liveStatusRaw.includes("PRE") || liveStatusRaw.includes("POST") || liveStatusRaw.includes("AFTER")
+    ? palette.warning
+    : liveStatusRaw === "CLOSED" || isMutualFundTicker(activeSymbol)
+    ? palette.textMuted
+    : palette.accent;
+  const liveStatusText = tickerPaused
+    ? t("resPaused")
+    : liveStatusRaw === "LIVE_24_7"
+    ? liveClock
+      ? `${t("resLive247")} · ${liveClock}`
+      : t("resLive247")
+    : liveStatusRaw === "REG_MKT" || liveStatusRaw === "OPEN"
+    ? liveClock
+      ? `${t("resLiveTag")} · ${liveClock}`
+      : t("resLiveTag")
+    : liveStatusRaw.includes("PRE")
+    ? liveClock
+      ? `${t("preMarket")} · ${liveClock}`
+      : t("preMarket")
+    : liveStatusRaw.includes("POST") || liveStatusRaw.includes("AFTER")
+    ? liveClock
+      ? `${t("afterHours")} · ${liveClock}`
+      : t("afterHours")
+    : isMutualFundTicker(activeSymbol)
+    ? t("resDailyNav")
+    : liveStatusRaw === "CLOSED"
+    ? t("marketClosed")
+    : t("resLiveTag");
+
+  const liveCandles = useMemo(() => {
+    const base = dossier?.candles || [];
+    if (!base.length || liveTick?.last == null || !Number.isFinite(liveTick.last)) return base;
+    const last = base[base.length - 1];
+    const px = liveTick.last;
+    const updated = {
+      ...last,
+      close: px,
+      high: Math.max(last.high, px, liveTick.high ?? px),
+      low: Math.min(last.low, px, liveTick.low ?? px),
+    };
+    return [...base.slice(0, -1), updated];
+  }, [dossier?.candles, liveTick]);
 
   const supportLvl = pz?.support_level ?? tg?.prior_support ?? tg?.support_20d ?? null;
   const resistanceLvl = pz?.resistance_level ?? tg?.prior_resistance ?? tg?.resistance_20d ?? null;
@@ -360,6 +427,100 @@ export default function ResearchScreen() {
         </View>
       ) : null}
 
+      {/* Real-Time Live Ticker Strip */}
+      {livePrice != null ? (
+        <View style={styles.liveTickerBlock}>
+          <View style={styles.livePriceRow}>
+            <View
+              style={[
+                styles.livePriceBadge,
+                tickDirection === "up"
+                  ? { backgroundColor: palette.positiveSoft }
+                  : tickDirection === "down"
+                  ? { backgroundColor: palette.negativeSoft }
+                  : null,
+              ]}
+            >
+              <Text style={[styles.livePriceVal, { color: palette.textPrimary }]}>
+                {fmtPrice(livePrice)}
+              </Text>
+            </View>
+            {liveChangePct != null || liveChange != null ? (
+              <Text
+                style={[
+                  styles.liveChangeVal,
+                  {
+                    color:
+                      (liveChangePct ?? liveChange ?? 0) >= 0
+                        ? palette.positive
+                        : palette.negative,
+                  },
+                ]}
+              >
+                {liveChange != null ? `${fmtSignedUsd(liveChange)} ` : ""}
+                {liveChangePct != null ? `(${fmtPct(liveChangePct)})` : ""}
+              </Text>
+            ) : null}
+            <Pressable
+              onPress={() => {
+                hapticSelect();
+                toggleTickerPaused();
+              }}
+              hitSlop={6}
+              style={[
+                styles.livePill,
+                { backgroundColor: palette.bgSurface, borderColor: palette.borderSubtle },
+              ]}
+            >
+              <View style={[styles.liveDot, { backgroundColor: liveDotColor }]} />
+              <Text style={[styles.livePillTxt, { color: palette.textSecondary }]}>
+                {liveStatusText}
+              </Text>
+            </Pressable>
+          </View>
+
+          {liveTick?.extended_last != null && liveTick?.extended_change_pct != null ? (
+            <Text style={[styles.extHoursTxt, { color: palette.textSecondary }]}>
+              {liveTick.extended_type === "PRE_MKT"
+                ? t("preMarket")
+                : liveTick.extended_type === "POST_MKT"
+                ? t("afterHours")
+                : liveTick.extended_type || t("afterHours")}
+              {`: ${fmtPrice(liveTick.extended_last)} (${fmtPct(liveTick.extended_change_pct)})`}
+            </Text>
+          ) : null}
+
+          {liveTick?.open != null || (liveTick?.low != null && liveTick?.high != null) ? (
+            <View style={styles.sessionOhlcRow}>
+              {liveTick?.open != null ? (
+                <Text style={[styles.sessionOhlcTxt, { color: palette.textMuted }]}>
+                  {t("resOpen")}{" "}
+                  <Text style={{ color: palette.textPrimary, fontWeight: "600" }}>
+                    {fmtPrice(liveTick.open)}
+                  </Text>
+                </Text>
+              ) : null}
+              {liveTick?.low != null && liveTick?.high != null ? (
+                <Text style={[styles.sessionOhlcTxt, { color: palette.textMuted }]}>
+                  {t("resDayRange")}{" "}
+                  <Text style={{ color: palette.textPrimary, fontWeight: "600" }}>
+                    {`${fmtPrice(liveTick.low)}–${fmtPrice(liveTick.high)}`}
+                  </Text>
+                </Text>
+              ) : null}
+              {liveTick?.volume != null && liveTick.volume > 0 ? (
+                <Text style={[styles.sessionOhlcTxt, { color: palette.textMuted }]}>
+                  {t("resVol")}{" "}
+                  <Text style={{ color: palette.textPrimary, fontWeight: "600" }}>
+                    {fmtCompactCount(liveTick.volume)}
+                  </Text>
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
       {/* Interactive Price & Volume Chart Card */}
       <View
         style={[
@@ -375,7 +536,7 @@ export default function ResearchScreen() {
           </View>
         ) : (
           <InteractiveChart
-            candles={dossier?.candles || []}
+            candles={liveCandles}
             supportLevel={supportLvl}
             resistanceLevel={resistanceLvl}
             palette={palette}
@@ -1347,6 +1508,66 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: RADII.pill,
     borderWidth: 1,
+  },
+  liveTickerBlock: {
+    gap: 5,
+    marginTop: -2,
+  },
+  livePriceRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 8,
+  },
+  livePriceBadge: {
+    borderRadius: RADII.sm,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    marginLeft: -4,
+  },
+  livePriceVal: {
+    fontSize: 26,
+    fontWeight: "700",
+    fontVariant: ["tabular-nums"],
+    letterSpacing: -0.5,
+  },
+  liveChangeVal: {
+    fontSize: 13.5,
+    fontWeight: "700",
+    fontVariant: ["tabular-nums"],
+  },
+  livePill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: RADII.pill,
+    borderWidth: 1,
+  },
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  livePillTxt: {
+    fontSize: 11,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  extHoursTxt: {
+    fontSize: 12,
+    fontWeight: "600",
+    fontVariant: ["tabular-nums"],
+  },
+  sessionOhlcRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 10,
+  },
+  sessionOhlcTxt: {
+    fontSize: 11.5,
+    fontVariant: ["tabular-nums"],
   },
   errorBanner: {
     flexDirection: "row",

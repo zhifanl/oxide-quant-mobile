@@ -123,6 +123,26 @@ export interface WatchlistQuote {
   sparkline?: number[];
 }
 
+export interface LiveQuoteResponse {
+  symbol: string;
+  available: boolean;
+  last?: number | null;
+  change?: number | null;
+  change_pct?: number | null;
+  open?: number | null;
+  high?: number | null;
+  low?: number | null;
+  prev_close?: number | null;
+  volume?: number | null;
+  market_status?: string | null;
+  last_time?: string | null;
+  extended_last?: number | null;
+  extended_change?: number | null;
+  extended_change_pct?: number | null;
+  extended_type?: string | null;
+  source?: string | null;
+}
+
 export interface CandleBar {
   timestamp: number;
   open: number;
@@ -510,6 +530,15 @@ export async function searchLiveSymbols(query: string): Promise<UniverseInstrume
     instruments?: UniverseInstrument[];
   }>(apiUrl("/api/intel", { action: "search", q }), {}, 10_000);
   return res?.results || res?.instruments || [];
+}
+
+export function fetchLiveQuote(symbol: string): Promise<LiveQuoteResponse> {
+  const clean = symbol.trim().toUpperCase();
+  return fetchJsonWithTimeout<LiveQuoteResponse>(
+    apiUrl("/api/quote", { symbol: clean }),
+    {},
+    6_000
+  );
 }
 
 export function fetchCandles(

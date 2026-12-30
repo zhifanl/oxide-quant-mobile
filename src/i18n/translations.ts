@@ -83,6 +83,13 @@ export const TRANSLATIONS = {
 
     // Tab 2: Research
     resSearchBtn: "Switch",
+    resLiveTag: "Live",
+    resLive247: "24/7 Live",
+    resPaused: "Paused",
+    resDailyNav: "Daily NAV",
+    resOpen: "Open",
+    resDayRange: "Range",
+    resVol: "Vol",
     resOverview: "Overview",
     resFinancials: "Financials",
     resAnalysts: "Analysts",
@@ -377,6 +384,13 @@ export const TRANSLATIONS = {
 
     // Tab 2: Research
     resSearchBtn: "切换",
+    resLiveTag: "实时",
+    resLive247: "24/7 实时",
+    resPaused: "已暂停",
+    resDailyNav: "每日净值",
+    resOpen: "今开",
+    resDayRange: "日内",
+    resVol: "成交量",
     resOverview: "概览",
     resFinancials: "财务",
     resAnalysts: "分析师",
