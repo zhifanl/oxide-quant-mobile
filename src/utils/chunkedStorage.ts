@@ -73,9 +73,9 @@ export function createChunkedStorage(
             : 0;
 
         if (utf8ByteLength(value) <= maxChunkBytes) {
-          // Write direct value first, then clear legacy chunk markers/parts
+          // Write direct value first, then clear any legacy or corrupt chunk markers/parts
           await driver.setItem(k, value);
-          if (prevCount > 0) {
+          if (prevCountRaw !== null) {
             await driver.deleteItem(`${k}.__chunks`).catch(() => {});
             for (let i = 0; i < prevCount; i++) {
               await driver.deleteItem(`${k}.__p${i}`).catch(() => {});

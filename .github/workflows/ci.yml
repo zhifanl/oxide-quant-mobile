@@ -37,8 +37,38 @@ jobs:
       - name: TypeScript strict check
         run: npm run typecheck
 
-      - name: Run Node unit test suites
-        run: npm test
+      - name: Run Node unit test suites with >=90% coverage gate
+        run: |
+          set +e
+          npm run test:coverage > /tmp/coverage-output.txt 2>&1
+          STATUS=$?
+          cat /tmp/coverage-output.txt
+          if [ -f coverage/coverage-summary.json ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            node -e '
+              const fs = require("node:fs");
+              const summary = JSON.parse(fs.readFileSync("coverage/coverage-summary.json", "utf8"));
+              const t = summary.total;
+              const raw = fs.readFileSync("/tmp/coverage-output.txt", "utf8");
+              const marker = raw.indexOf("---|---------|");
+              const tableStart = marker >= 0 ? raw.lastIndexOf("\n", marker) + 1 : -1;
+              const tableEnd = raw.indexOf("=============================== Coverage summary");
+              const table = tableStart >= 0 && tableEnd > tableStart ? raw.slice(tableStart, tableEnd).trim() : "";
+              const md = [
+                "## Unit Test Coverage Gate (>= 90% Lines & Functions)",
+                "",
+                "| Metric | Coverage | Covered / Total |",
+                "| :--- | :-: | :-: |",
+                `| Lines | **${t.lines.pct}%** | ${t.lines.covered} / ${t.lines.total} |`,
+                `| Functions | **${t.functions.pct}%** | ${t.functions.covered} / ${t.functions.total} |`,
+                `| Branches | **${t.branches.pct}%** | ${t.branches.covered} / ${t.branches.total} |`,
+                `| Statements | **${t.statements.pct}%** | ${t.statements.covered} / ${t.statements.total} |`,
+                "",
+                ...(table ? ["```text", table, "```", ""] : []),
+              ].join("\n");
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + "\n", "utf8");
+            '
+          fi
+          exit $STATUS
 
       - name: Run AGENTS.md Architecture, Security & Cross-Repo Parity Gate
         run: npm run review:agent

@@ -1,0 +1,23 @@
+{
+  "all": true,
+  "check-coverage": true,
+  "lines": 90,
+  "functions": 90,
+  "include": [
+    "src/utils/**/*.ts",
+    "src/services/brokerCsv.ts",
+    "src/services/apiClient.ts",
+    "src/i18n/**/*.ts",
+    "src/theme/**/*.ts",
+    "src/config/**/*.ts"
+  ],
+  "exclude": [
+    "src/utils/haptics.ts"
+  ],
+  "reporter": [
+    "text",
+    "text-summary",
+    "lcov",
+    "json-summary"
+  ]
+}

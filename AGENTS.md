@@ -73,7 +73,7 @@ Both repositories share a single **`$0.00/mo` Cloudflare Edge + Supabase Postgre
 ```bash
 CI=1 npx expo install --check
 npm run typecheck
-npm test
+npm run test:coverage   # Enforces >= 90% lines & functions via c8
 npm run review:agent
 npx expo config --type public --json > /dev/null
 npx expo export --platform web --output-dir dist
